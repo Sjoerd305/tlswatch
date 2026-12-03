@@ -938,6 +938,19 @@ func TestAdminSetsPasswordWithoutMail(t *testing.T) {
 	if rec := hs.do(authz.Admin, "POST", "/settings/channels", ch, true); rec.Code != http.StatusSeeOther {
 		t.Fatalf("save channel: %d", rec.Code)
 	}
+	// Not before the Public URL is set: a link built from the request's
+	// Host header is shown, never mailed.
+	page = hs.do(authz.Admin, "GET", "/settings/users", nil, false).Body.String()
+	if !strings.Contains(page, `value="local-set"`) || strings.Contains(page, "invite link by e-mail") {
+		t.Fatal("with SMTP but no Public URL, links would be mailed")
+	}
+	link := hs.do(authz.Admin, "POST", fmt.Sprintf("/settings/users/%d/link", u.ID), nil, true).Body.String()
+	if !strings.Contains(link, "not e-mailed while the Public URL") {
+		t.Fatal("the admin is not told why the link was not mailed")
+	}
+	if err := hs.srv.Settings.SaveGeneral(ctx, config.General{BaseURL: "https://tlswatch.example.nl"}); err != nil {
+		t.Fatal(err)
+	}
 	page = hs.do(authz.Admin, "GET", "/settings/users", nil, false).Body.String()
 	if strings.Contains(page, `value="local-set"`) || !strings.Contains(page, "invite link by e-mail") {
 		t.Fatal("with SMTP the admin can still set passwords")

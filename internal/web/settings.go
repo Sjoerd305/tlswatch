@@ -505,9 +505,16 @@ type usersData struct {
 // first password the admin sets, offered when no SMTP channel is set up.
 const methodSetPassword = "local-set"
 
-// mailReady reports whether an enabled SMTP channel exists to e-mail
-// invite and password links.
-func (s *Server) mailReady(ctx context.Context) bool {
+// mailReady reports whether invite and password links can be e-mailed: an
+// enabled SMTP channel exists and the Public URL is set. A link built from
+// the request's Host header is shown to the admin but never mailed, so a
+// forged Host cannot send a user a token for someone else's server.
+func (s *Server) mailReady(r *http.Request) bool {
+	return info(r).settings.General.BaseURL != "" && s.smtpChannel(r.Context())
+}
+
+// smtpChannel reports whether an enabled SMTP channel exists.
+func (s *Server) smtpChannel(ctx context.Context) bool {
 	chans, err := s.Core.Channels.Enabled(ctx)
 	if err != nil {
 		return false
@@ -536,7 +543,7 @@ func (s *Server) settingsUsers(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	mail := s.mailReady(r.Context())
+	mail := s.mailReady(r)
 	d := usersData{Users: us, Google: info(r).settings.GoogleEnabled(), OIDC: info(r).settings.OIDCEnabled(), OIDCName: info(r).settings.SignIn.OIDCLabel(), Self: user(r).ID, Form: newUserForm(mail), Mail: mail}
 	if id, err := strconv.ParseInt(r.URL.Query().Get("edit"), 10, 64); err == nil {
 		for i := range us {
@@ -553,7 +560,7 @@ func (s *Server) userCreate(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	role, rerr := authz.ParseRole(r.PostFormValue("role"))
 	method := r.PostFormValue("method")
-	mail := s.mailReady(ctx)
+	mail := s.mailReady(r)
 	f := auth.User{Email: strings.TrimSpace(r.PostFormValue("email")), Name: strings.TrimSpace(r.PostFormValue("name")), Role: role, Method: method}
 	fail := func(msg string) {
 		us, _ := s.Auth.ListUsers(ctx)
@@ -614,13 +621,16 @@ func (s *Server) userCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // inviteLink creates a one-time password link (7 days) and mails it through
-// the first SMTP channel when there is one.
+// the first SMTP channel when mailReady.
 func (s *Server) inviteLink(r *http.Request, u auth.User) (string, bool, error) {
 	tok, err := s.Auth.CreateToken(r.Context(), auth.TokenInvite, u.ID, auth.InviteTTL)
 	if err != nil {
 		return "", false, err
 	}
 	link := s.baseURL(r) + "/invite?token=" + tok
+	if !s.mailReady(r) {
+		return link, false, nil
+	}
 	chans, err := s.Core.Channels.Enabled(r.Context())
 	if err != nil {
 		return link, false, nil
@@ -649,9 +659,12 @@ func (s *Server) inviteLink(r *http.Request, u auth.User) (string, bool, error) 
 
 func (s *Server) showLink(w http.ResponseWriter, r *http.Request, u auth.User, link string, sent bool) {
 	us, _ := s.Auth.ListUsers(r.Context())
-	mail := s.mailReady(r.Context())
+	mail := s.mailReady(r)
 	d := usersData{Users: us, Link: link, Google: info(r).settings.GoogleEnabled(), OIDC: info(r).settings.OIDCEnabled(), OIDCName: info(r).settings.SignIn.OIDCLabel(), Self: user(r).ID, Form: newUserForm(mail), Mail: mail}
 	text := "Send this one-time link to " + u.Email + "; it is valid for 7 days."
+	if info(r).settings.General.BaseURL == "" && s.smtpChannel(r.Context()) {
+		text += " It is not e-mailed while the Public URL under Settings › General is empty."
+	}
 	if sent {
 		text = "A one-time link was e-mailed to " + u.Email + ". You can also pass it on yourself; it is valid for 7 days."
 	}
@@ -748,7 +761,7 @@ func (s *Server) userPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := fmt.Sprintf("/settings/users?edit=%d", id)
-	if s.mailReady(r.Context()) {
+	if s.mailReady(r) {
 		s.back(w, r, back, "An SMTP channel is set up: send a new password link instead, so the user chooses their own password.", "crit")
 		return
 	}
