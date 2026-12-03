@@ -108,10 +108,6 @@ type Service struct {
 	discovery map[string]cachedDiscovery // by issuer
 	ipFails   map[string][]int64
 	phantom   map[string]phantomLock // lockout of e-mail addresses without a local account
-	// lastGoodIP is the address each account last signed in from. The
-	// account lockout does not apply there, so failures from elsewhere
-	// cannot keep someone out; the per-address limit still does.
-	lastGoodIP map[int64]string
 }
 
 // phantomLock mirrors users.failed_count and locked_until for an address
@@ -127,7 +123,7 @@ type phantomLock struct {
 // replaced. The per-address limits stay.
 func (s *Service) Forget() {
 	s.mu.Lock()
-	s.lastGoodIP, s.phantom = nil, nil
+	s.phantom = nil
 	s.mu.Unlock()
 }
 
@@ -311,7 +307,7 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role au
 
 // Unlock ends a lockout after too many failed sign-ins.
 func (s *Service) Unlock(ctx context.Context, id int64) error {
-	res, err := s.DB.W.ExecContext(ctx, "UPDATE users SET failed_count = 0, locked_until = 0 WHERE id = ?", id)
+	res, err := s.DB.W.ExecContext(ctx, "UPDATE users SET failed_count = 0, locked_until = 0, trusted_failed = 0 WHERE id = ?", id)
 	if err != nil {
 		return err
 	}
@@ -372,7 +368,7 @@ func (s *Service) SetPassword(ctx context.Context, id int64, pw string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.W.ExecContext(ctx, "UPDATE users SET password_hash = ?, failed_count = 0, locked_until = 0 WHERE id = ?", h, id)
+	_, err = s.DB.W.ExecContext(ctx, "UPDATE users SET password_hash = ?, failed_count = 0, locked_until = 0, trusted_failed = 0 WHERE id = ?", h, id)
 	return err
 }
 
@@ -409,10 +405,9 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	}
 	// Addresses are stored lower-cased; the sign-in form may not be.
 	email = strings.ToLower(strings.TrimSpace(email))
-	row := s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", failed_count, locked_until FROM users WHERE email = ?", email)
-	var failed int
-	var lockedUntil int64
-	u, hash, err := scanUser(row, &failed, &lockedUntil)
+	row := s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed FROM users WHERE email = ?", email)
+	var lk lockState
+	u, hash, err := scanUser(row, &lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed)
 	if errors.Is(err, ErrNotFound) || (err == nil && (u.Method != MethodLocal || hash == "")) {
 		VerifyPassword(dummyHash(), pw)
 		s.ipFail(ip, now)
@@ -421,7 +416,7 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	if err != nil {
 		return User{}, err
 	}
-	if lockedUntil > now && !s.spared(u.ID, ip, failed) {
+	if lk.lockedUntil > now && !lk.spares(ip) {
 		VerifyPassword(dummyHash(), pw)
 		return User{}, ErrLocked
 	}
@@ -443,58 +438,54 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	return u, nil
 }
 
+// lockState is what the lockout reads of an account.
+type lockState struct {
+	lockedUntil   int64
+	lastGoodIP    string // the address of the last good sign-in
+	trustedFailed int    // failures in a row from that address
+}
+
+// spares reports whether a lock does not apply to ip: the address of the
+// last good sign-in is spared, so failures from elsewhere, however many,
+// cannot lock the owner out, until the failures in a row from that address
+// itself reach hardMaxFailures.
+func (l lockState) spares(ip string) bool {
+	return ip != "" && ip == l.lastGoodIP && l.trustedFailed < hardMaxFailures
+}
+
 // countFailure counts a failed sign-in of an account, password or code
 // alike, and returns ErrLocked when it locks the account for ip, otherwise
 // wrong.
 func (s *Service) countFailure(ctx context.Context, id int64, ip string, now int64, wrong error) error {
 	var failed int
-	// Counted in one statement, so attempts in parallel all count.
-	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1 WHERE id = ? RETURNING failed_count", id).Scan(&failed); err != nil {
+	var lk lockState
+	// Counted in one statement, so attempts in parallel all count; a
+	// failure from the last good address also counts towards its own cap.
+	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1, trusted_failed = trusted_failed + (? != '' AND last_good_ip = ?) WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed",
+		ip, ip, id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
 		return err
 	}
 	if failed%maxFailures == 0 {
 		// The count keeps running through the lock: every further
-		// maxFailures locks again, and from hardMaxFailures on nothing
-		// is spared.
+		// maxFailures locks again.
 		if _, err := s.DB.W.ExecContext(ctx, "UPDATE users SET locked_until = ? WHERE id = ?", now+int64(lockDuration/time.Second), id); err != nil {
 			return err
 		}
-		if !s.spared(id, ip, failed) {
+		if !lk.spares(ip) {
 			return ErrLocked
 		}
+	}
+	if lk.trustedFailed >= hardMaxFailures && ip == lk.lastGoodIP {
+		return ErrLocked
 	}
 	return wrong
 }
 
-// signedIn clears the failure count of a completed sign-in and remembers
+// signedIn clears the failure counts of a completed sign-in and remembers
 // the address it came from.
 func (s *Service) signedIn(ctx context.Context, id int64, ip string) error {
-	if _, err := s.DB.W.ExecContext(ctx, "UPDATE users SET failed_count = 0, locked_until = 0 WHERE id = ?", id); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.lastGoodIP == nil {
-		s.lastGoodIP = map[int64]string{}
-	}
-	if ip != "" {
-		s.lastGoodIP[id] = ip
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-// spared reports whether a lock does not apply to ip: the address of the
-// last good sign-in is spared, so failures from elsewhere cannot lock the
-// owner out, until the failures in a row reach hardMaxFailures.
-func (s *Service) spared(userID int64, ip string, failed int) bool {
-	return failed < hardMaxFailures && s.trustedIP(userID, ip)
-}
-
-// trustedIP reports whether ip is where the account last signed in.
-func (s *Service) trustedIP(userID int64, ip string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return ip != "" && s.lastGoodIP[userID] == ip
+	_, err := s.DB.W.ExecContext(ctx, "UPDATE users SET failed_count = 0, locked_until = 0, trusted_failed = 0, last_good_ip = ? WHERE id = ?", ip, id)
+	return err
 }
 
 // phantomFail counts a failed sign-in for an address without a local

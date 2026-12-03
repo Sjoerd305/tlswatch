@@ -548,3 +548,30 @@ func TestLockoutHardCap(t *testing.T) {
 		t.Fatalf("after the lock: %v", err)
 	}
 }
+
+// Failures from elsewhere, however many and across a restart, never lock
+// the owner out of the address they last signed in from.
+func TestLockoutSparesOwnerAddress(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	u, _ := s.CreateUser(ctx, "own@example.nl", "Own", authz.Operator, MethodLocal)
+	if err := s.SetPassword(ctx, u.ID, goodPW); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Login(ctx, "own@example.nl", goodPW, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3*hardMaxFailures; i++ {
+		// Each from a fresh address, under the per-address limit.
+		_, _ = s.Login(ctx, "own@example.nl", "wrong", fmt.Sprintf("192.0.2.%d", i%250+1))
+		c.add(10 * time.Second)
+	}
+	if _, err := s.Login(ctx, "own@example.nl", "wrong", "192.0.2.251"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("another address while locked: %v", err)
+	}
+	restarted := New(s.DB, s.Key)
+	restarted.Now = s.Now
+	if _, err := restarted.Login(ctx, "own@example.nl", goodPW, "10.0.0.1"); err != nil {
+		t.Fatalf("the owner's address after %d failures elsewhere and a restart: %v", 3*hardMaxFailures, err)
+	}
+}

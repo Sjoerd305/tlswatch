@@ -257,11 +257,11 @@ func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u U
 	if s.ipBlocked(ip, now) {
 		return User{}, false, ErrLocked
 	}
-	var failed int
-	var lockedUntil, lastStep int64
+	var lastStep int64
 	var sealed []byte
-	u, _, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", failed_count, locked_until, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
-		&failed, &lockedUntil, &sealed, &lastStep)
+	var lk lockState
+	u, _, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
+		&lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed, &sealed, &lastStep)
 	if errors.Is(err, ErrNotFound) || err == nil && (!u.Enabled || u.Method != MethodLocal || !u.HasTOTP()) {
 		// Changed since the password was checked: start again.
 		return User{}, false, ErrTokenInvalid
@@ -269,7 +269,7 @@ func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u U
 	if err != nil {
 		return User{}, false, err
 	}
-	if lockedUntil > now && !s.spared(u.ID, ip, failed) {
+	if lk.lockedUntil > now && !lk.spares(ip) {
 		return User{}, false, ErrLocked
 	}
 	ok, recovery, err := s.checkCode(ctx, u.ID, sealed, lastStep, normalizeCode(code), now)
