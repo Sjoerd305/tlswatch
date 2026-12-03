@@ -110,7 +110,9 @@ EOF
 echo "$DATA/bin/tlswatch, linked from /usr/local/bin/tlswatch; settings in $ENVFILE"
 
 step "Enrolling with $SERVER"
-"$ROOT$DATA/bin/tlswatch" node enrol -server "$SERVER" -token "$TOKEN" -data "$ROOT$DATA"
+# The token goes in the environment, not on the command line, where any
+# user on this machine could read it in the process list.
+TLSWATCH_NODE_TOKEN="$TOKEN" "$ROOT$DATA/bin/tlswatch" node enrol -server "$SERVER" -data "$ROOT$DATA"
 chown -R "$NODE_USER:$(id -gn "$NODE_USER")" "$ROOT$DATA"
 
 step "Starting the service tlswatch-node"

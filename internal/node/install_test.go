@@ -34,8 +34,9 @@ func TestInstallScripts(t *testing.T) {
 	e := setup(t)
 	root, bin, tmp := t.TempDir(), t.TempDir(), t.TempDir()
 	fake := filepath.Join(tmp, "tlswatch")
-	stub(t, tmp, "tlswatch", `[ "$1 $2" = "node enrol" ] || exit 9
-printf 'cred-%s\n' "$6" >"$8/credential"
+	stub(t, tmp, "tlswatch", `[ "$1 $2 $5" = "node enrol -data" ] || exit 9
+case "$*" in *-token*) exit 8 ;; esac
+printf 'cred-%s\n' "$TLSWATCH_NODE_TOKEN" >"$6/credential"
 echo "Enrolled with $4"`)
 	e.disp.Executable = func() (string, error) { return fake, nil }
 	fakeBytes, _ := os.ReadFile(fake)

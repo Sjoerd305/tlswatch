@@ -79,12 +79,12 @@ func InstallCommands(server, token, version string) Commands {
 	script := fmt.Sprintf("curl -fsSL %s | sudo sh", shellArg(server+Prefix+"/install/"+token))
 	return Commands{
 		Script: script,
-		Docker: fmt.Sprintf("docker run -d --name tlswatch-node --restart unless-stopped -v tlswatch-node:/data %s:%s node -server %s -token %s",
-			Image, tag, srv, tok),
+		Docker: fmt.Sprintf("docker run -d --name tlswatch-node --restart unless-stopped -v tlswatch-node:/data -e TLSWATCH_NODE_TOKEN=%s %s:%s node -server %s",
+			tok, Image, tag, srv),
 		Manual: fmt.Sprintf("curl -fsSL -D headers -o tlswatch %s\n"+
 			"tr -d '\\r' <headers | awk 'tolower($1)==\"x-tlswatch-sha256:\" {print $2 \"  tlswatch\"}' | sha256sum -c && chmod +x tlswatch\n"+
-			"./tlswatch node enrol -server %s -token %s -data ./tlswatch-node\n"+
-			"./tlswatch node -server %s -data ./tlswatch-node", shellQuote(server+Prefix+"/download/linux/amd64?token="+token), srv, tok, srv),
+			"TLSWATCH_NODE_TOKEN=%[3]s ./tlswatch node enrol -server %[2]s -data ./tlswatch-node\n"+
+			"./tlswatch node -server %[2]s -data ./tlswatch-node", shellQuote(server+Prefix+"/download/linux/amd64?token="+token), srv, tok),
 	}
 }
 
