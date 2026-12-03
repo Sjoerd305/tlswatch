@@ -144,6 +144,16 @@ func (s *Service) DeleteAPIToken(ctx context.Context, userID, id int64) (APIToke
 	return t, err
 }
 
+// DeleteUserAPITokens revokes every token of a user and returns how many
+// there were.
+func (s *Service) DeleteUserAPITokens(ctx context.Context, userID int64) (int64, error) {
+	res, err := s.DB.W.ExecContext(ctx, "DELETE FROM api_tokens WHERE user_id = ?", userID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // APIAuth looks up the token of an API request. A token of a disabled
 // user, or past its expiry, opens nothing; the role in force is the lower
 // of the token's and the user's current one, so demoting a user demotes

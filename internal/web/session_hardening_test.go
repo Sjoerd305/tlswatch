@@ -1,0 +1,104 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/sjoerd305/tlswatch/internal/auth"
+	"github.com/sjoerd305/tlswatch/internal/authz"
+	"github.com/sjoerd305/tlswatch/internal/config"
+)
+
+// A password change, by the user or by an admin, revokes the user's API
+// tokens when the box (ticked by default) is left ticked, and keeps them
+// when it is not.
+func TestPasswordChangeRevokesAPITokens(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	id := hs.userID(authz.Viewer)
+	old := "correct horse battery staple 42"
+	if err := hs.srv.Auth.SetPassword(ctx, id, old); err != nil {
+		t.Fatal(err)
+	}
+	alive := func(raw string) bool { _, err := hs.srv.Auth.APIAuth(ctx, raw, "192.0.2.1"); return err == nil }
+
+	kept := hs.apiToken(authz.Viewer, authz.Viewer)
+	pw := "another horse battery staple 43"
+	if rec := hs.do(authz.Viewer, "POST", "/account/password", url.Values{"current": {old}, "password": {pw}, "password2": {pw}}, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("change: %d", rec.Code)
+	}
+	if !alive(kept) {
+		t.Fatal("a token was revoked without the box ticked")
+	}
+	raw, csrf, err := hs.srv.Auth.NewSession(ctx, id) // the change rotated this session
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs.sess[authz.Viewer] = session{raw, csrf}
+	if p := hs.do(authz.Viewer, "GET", "/account", nil, false); p.Code != http.StatusOK || !strings.Contains(p.Body.String(), `name="revoke_tokens" value="1" checked`) {
+		t.Errorf("the account page does not offer the box ticked: %d", p.Code)
+	}
+	pw2 := "a third horse battery staple 44"
+	if rec := hs.do(authz.Viewer, "POST", "/account/password", url.Values{"current": {pw}, "password": {pw2}, "password2": {pw2}, "revoke_tokens": {"1"}}, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("change with revoke: %d", rec.Code)
+	}
+	if alive(kept) {
+		t.Fatal("a token survived the password change")
+	}
+
+	gone := hs.apiToken(authz.Viewer, authz.Viewer)
+	pw3 := "a fourth horse battery staple 45"
+	set := url.Values{"password": {pw3}, "password2": {pw3}, "revoke_tokens": {"1"}}
+	if rec := hs.do(authz.Admin, "POST", fmt.Sprintf("/settings/users/%d/password", id), set, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("admin set: %d", rec.Code)
+	}
+	if alive(gone) {
+		t.Fatal("a token survived the admin's password reset")
+	}
+}
+
+// The flash notice is set and cleared under the same name, the __Host-
+// one over HTTPS.
+func TestFlashCookieName(t *testing.T) {
+	s := &Server{}
+	for _, https := range []bool{false, true} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r = r.WithContext(context.WithValue(r.Context(), keyReq, &reqInfo{https: https}))
+		rec := httptest.NewRecorder()
+		s.setFlash(rec, r, "saved", "ok")
+		set := rec.Result().Cookies()
+		if len(set) != 1 || set[0].Name != cookieName(flashCookie, https) {
+			t.Fatalf("https=%v: set %+v", https, set)
+		}
+		r = httptest.NewRequest("GET", "/", nil)
+		r = r.WithContext(context.WithValue(r.Context(), keyReq, &reqInfo{https: https}))
+		r.AddCookie(set[0])
+		rec = httptest.NewRecorder()
+		if n := s.flash(rec, r); n == nil || n.Text != "saved" {
+			t.Fatalf("https=%v: read %+v", https, n)
+		}
+		cleared := rec.Result().Cookies()
+		if len(cleared) != 1 || cleared[0].Name != set[0].Name || cleared[0].MaxAge >= 0 {
+			t.Fatalf("https=%v: cleared %+v", https, cleared)
+		}
+	}
+}
+
+// Settings that cannot be read never lift a TOTP requirement.
+func TestTOTPDueWhenSettingsFail(t *testing.T) {
+	s := &Server{}
+	ri := &reqInfo{session: &auth.Session{User: auth.User{Method: auth.MethodLocal, Role: authz.Admin}}, settings: config.DefaultSettings()}
+	if s.totpDue(ri) {
+		t.Fatal("due with the default settings")
+	}
+	ri.settingsErr = errors.New("database is locked")
+	if !s.totpDue(ri) {
+		t.Fatal("not due while the settings cannot be read")
+	}
+}

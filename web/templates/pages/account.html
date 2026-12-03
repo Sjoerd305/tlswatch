@@ -25,6 +25,7 @@
         <div class="field"><label class="label" for="npw">New password</label><input id="npw" name="password" type="password" class="input" autocomplete="new-password" minlength="12" required><span class="help">At least 12 characters, not a known leaked password.</span></div>
         <div class="field"><label class="label" for="npw2">Repeat</label><input id="npw2" name="password2" type="password" class="input" autocomplete="new-password" minlength="12" required></div>
       </div>
+      <label class="check"><input type="checkbox" name="revoke_tokens" value="1" checked> Revoke my API tokens</label>
       <div class="form-foot"><button type="submit" class="btn btn-primary">Change password</button><span class="help">Other sessions are signed out.</span></div>
     </form>
     <section class="card form" id="totp">

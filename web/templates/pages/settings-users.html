@@ -50,6 +50,7 @@
         <div class="field"><label class="label" for="spw">New password</label><input id="spw" name="password" type="password" class="input" autocomplete="new-password" minlength="12" required><span class="help">At least 12 characters, not a known leaked password.</span></div>
         <div class="field"><label class="label" for="spw2">Repeat</label><input id="spw2" name="password2" type="password" class="input" autocomplete="new-password" minlength="12" required></div>
       </div>
+      <label class="check"><input type="checkbox" name="revoke_tokens" value="1" checked> Revoke their API tokens</label>
       <div class="form-foot"><button type="submit" class="btn btn-primary">Set password</button><span class="help">No SMTP channel is set up to e-mail a link. Their sessions are signed out; pass the password on securely.</span></div>
     </form>
     {{- end}}

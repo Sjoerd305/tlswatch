@@ -764,8 +764,18 @@ func (s *Server) userPassword(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.Core.Audit(r.Context(), user(r).Email, "user.password", "user "+u.Email, "password set by admin; sessions ended")
-	s.back(w, r, "/settings/users", "New password set for "+u.Email+"; their sessions were signed out. Pass it on securely.", "ok")
+	detail, notice := "password set by admin; sessions ended", "New password set for "+u.Email+"; their sessions were signed out."
+	if r.PostFormValue("revoke_tokens") != "" {
+		n, err := s.Auth.DeleteUserAPITokens(r.Context(), id)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		detail += fmt.Sprintf("; %d API tokens revoked", n)
+		notice += fmt.Sprintf(" %d %s revoked.", n, plural(int(n), "API token", "API tokens"))
+	}
+	s.Core.Audit(r.Context(), user(r).Email, "user.password", "user "+u.Email, detail)
+	s.back(w, r, "/settings/users", notice+" Pass the password on securely.", "ok")
 }
 
 func (s *Server) userUnlock(w http.ResponseWriter, r *http.Request) {
@@ -1083,12 +1093,22 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// Other sessions end; this one continues with a new token.
 	_ = s.Auth.DeleteUserSessions(r.Context(), u.ID)
-	s.Core.Audit(r.Context(), u.Email, "user.password", "user "+u.Email, "password changed")
+	detail, notice := "password changed", "Password changed. Other sessions were signed out."
+	if r.PostFormValue("revoke_tokens") != "" {
+		n, err := s.Auth.DeleteUserAPITokens(r.Context(), u.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		detail += fmt.Sprintf("; %d API tokens revoked", n)
+		notice += fmt.Sprintf(" %d %s revoked.", n, plural(int(n), "API token", "API tokens"))
+	}
+	s.Core.Audit(r.Context(), u.Email, "user.password", "user "+u.Email, detail)
 	raw, _, err := s.Auth.NewSession(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	s.setSessionCookie(w, r, raw)
-	s.back(w, r, "/account", "Password changed. Other sessions were signed out.", "ok")
+	s.back(w, r, "/account", notice, "ok")
 }

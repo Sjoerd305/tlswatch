@@ -88,6 +88,10 @@ type reqInfo struct {
 	settings config.Settings
 	ip       string
 	https    bool
+	// settingsErr is set when the settings could not be read, so settings
+	// holds the defaults: what depends on a stored requirement (TOTP)
+	// fails closed instead of reading the default as "not required".
+	settingsErr error
 }
 
 func info(r *http.Request) *reqInfo {
@@ -181,7 +185,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		if err != nil {
 			s.Log.Error("settings", "request_id", ri.id, "err", safeLogError(r, err))
 		}
-		ri.settings = st
+		ri.settings, ri.settingsErr = st, err
 		ri.ip, ri.https = clientInfo(r, st.General.BehindProxy)
 		if strings.HasPrefix(st.General.BaseURL, "https://") {
 			ri.https = true
@@ -603,10 +607,12 @@ func (s *Server) require(a authz.Action, h http.HandlerFunc) http.HandlerFunc {
 }
 
 // totpDue reports whether the signed-in user must set up TOTP: a local
-// account of a role an admin requires it for, without it.
+// account of a role an admin requires it for, without it. While the
+// settings cannot be read it is due for every local account without TOTP,
+// so a database error never lifts the requirement.
 func (s *Server) totpDue(ri *reqInfo) bool {
 	u := ri.session.User
-	return !s.Demo && u.Method == auth.MethodLocal && !u.HasTOTP() && ri.settings.SignIn.TOTPRequired(string(u.Role))
+	return !s.Demo && u.Method == auth.MethodLocal && !u.HasTOTP() && (ri.settingsErr != nil || ri.settings.SignIn.TOTPRequired(string(u.Role)))
 }
 
 // user returns the signed-in user (only valid behind require).
@@ -632,16 +638,18 @@ func (s *Server) setFlash(w http.ResponseWriter, r *http.Request, notice, kind s
 		kind = "ok"
 	}
 	v := base64.RawURLEncoding.EncodeToString([]byte(kind + "|" + notice))
-	setCookie(w, info(r).https, flashCookie, v, "/", 60)
+	https := info(r).https
+	setCookie(w, https, cookieName(flashCookie, https), v, "/", 60)
 }
 
 // flash reads and clears the notice set by back.
 func (s *Server) flash(w http.ResponseWriter, r *http.Request) *Notice {
-	c, err := r.Cookie(flashCookie)
+	ri := info(r)
+	c, err := readCookie(r, flashCookie, ri.https)
 	if err != nil || c.Value == "" {
 		return nil
 	}
-	s.clearCookie(w, flashCookie, info(r))
+	s.clearCookie(w, flashCookie, ri)
 	b, err := base64.RawURLEncoding.DecodeString(c.Value)
 	if err != nil {
 		return nil
