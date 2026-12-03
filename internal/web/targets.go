@@ -550,6 +550,7 @@ type targetForm struct {
 	RemindW   string
 	RemindC   string
 	TagsText  string
+	Pin       string // the pinned certificate field, as shown or entered
 	Result    *testResult
 	Protocols []probe.Protocol
 	Nodes     []core.Node // confirmed nodes, for "Probe from"
@@ -594,7 +595,7 @@ func formFromTarget(t core.Target) targetForm {
 	f := targetForm{T: t, Warn: itoaPtr(t.WarnDays), Crit: itoaPtr(t.CritDays), WarnPct: itoaPtr(t.WarnPct), CritPct: itoaPtr(t.CritPct),
 		RenewalPt: itoaPtr(t.RenewalPct), Interval: itoaPtr(t.IntervalS),
 		Timeout: itoaPtr(t.TimeoutS), Retries: itoaPtr(t.Retries), Debounce: itoaPtr(t.Debounce),
-		RemindW: itoaPtr(t.RemindWarnS), RemindC: itoaPtr(t.RemindCritS), TagsText: strings.Join(t.Tags, ", ")}
+		RemindW: itoaPtr(t.RemindWarnS), RemindC: itoaPtr(t.RemindCritS), TagsText: strings.Join(t.Tags, ", "), Pin: t.PinnedFP}
 	switch {
 	case !t.RenewalSet:
 		f.Renewal = "auto"
@@ -713,6 +714,18 @@ func readTargetForm(v url.Values, existing *core.Target) targetForm {
 	}
 	t.Trust = probe.TrustMode(v.Get("trust_mode"))
 	t.BundleID, _ = strconv.ParseInt(v.Get("bundle_id"), 10, 64)
+	// The pinned certificate, on the target form only: a fingerprint or
+	// a PEM sets the pin by hand, an emptied field clears it so the next
+	// check learns it again, and the shown value left as it is changes
+	// nothing.
+	if raw, ok := v["pin"]; ok && t.Trust == probe.TrustSelfSigned {
+		f.Pin = strings.TrimSpace(raw[0])
+		if fp, err := core.ParsePin(f.Pin); err != nil {
+			f.Errors["pin"] = err.Error()
+		} else if fp != t.PinnedFP {
+			t.SetPin = &fp
+		}
+	}
 	f.Renewal = v.Get("renewal")
 	switch f.Renewal {
 	case "managed":

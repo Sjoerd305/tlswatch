@@ -579,3 +579,28 @@ func TestDuplicateTargetServerName(t *testing.T) {
 		t.Errorf("SNI that followed the host was kept: %q", def.ServerName)
 	}
 }
+
+// The target form sets a pin by hand; left as shown it changes nothing,
+// and a value that is not a fingerprint or PEM is refused.
+func TestTargetFormPin(t *testing.T) {
+	hs := newHarness(t)
+	fp := strings.Repeat("cd", 32)
+	f := url.Values{"host": {"nas.example.nl"}, "protocol": {"tls"}, "trust_mode": {"self-signed"}, "all_channels": {"1"}, "pin": {"nope"}}
+	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "SHA-256") {
+		t.Fatalf("bad pin: %d", rec.Code)
+	}
+	f.Set("pin", fp)
+	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	var got, src, by string
+	if err := hs.db.R.QueryRow("SELECT pinned_fp, pin_source, pin_by FROM targets WHERE host = 'nas.example.nl'").Scan(&got, &src, &by); err != nil || got != fp || src != "manual" || by == "" {
+		t.Fatalf("stored: %q %q %q %v", got, src, by, err)
+	}
+	var id int64
+	_ = hs.db.R.QueryRow("SELECT id FROM targets WHERE host = 'nas.example.nl'").Scan(&id)
+	rec := hs.do(authz.Operator, "GET", fmt.Sprintf("/targets/%d", id), nil, false)
+	if !strings.Contains(rec.Body.String(), "set by ") {
+		t.Errorf("the target page does not say who set the pin: %d", rec.Code)
+	}
+}

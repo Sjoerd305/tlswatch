@@ -1111,6 +1111,25 @@
           "notes": {
             "type": "string"
           },
+          "pin_source": {
+            "description": "Where the pin came from: server or node (learned on the first check), manual (set by hand) or accepted (a changed certificate acknowledged); empty for a pin from before this was recorded.",
+            "type": "string"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned_by": {
+            "description": "The node that learned the pin, or the user who set or accepted it.",
+            "type": "string"
+          },
+          "pinned_fingerprint": {
+            "description": "With trust self-signed: the SHA-256 of the pinned certificate; empty until the first check learns it.",
+            "type": "string"
+          },
           "port": {
             "type": "integer"
           },
@@ -1247,6 +1266,10 @@
           "days_left",
           "not_after",
           "fingerprint",
+          "pinned_fingerprint",
+          "pin_source",
+          "pinned_by",
+          "pinned_at",
           "tls_version",
           "grade",
           "grade_reasons",
@@ -1341,6 +1364,13 @@
             ]
           },
           "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned_fingerprint": {
+            "description": "With trust self-signed: pin this certificate by hand, as its SHA-256 in hex or as PEM, so no check (and no node) sets the baseline; null learns it again on the next check.",
             "type": [
               "string",
               "null"

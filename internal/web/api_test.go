@@ -619,3 +619,32 @@ func TestImportThroughAddMany(t *testing.T) {
 		t.Fatalf("export page: %d", rec.Code)
 	}
 }
+
+// A pinned certificate is set by hand through the API as a fingerprint or
+// PEM, reported with where it came from, and null learns it again.
+func TestAPITargetPin(t *testing.T) {
+	hs := newHarness(t)
+	tok := hs.apiToken(authz.Operator, authz.Operator)
+	fp := strings.Repeat("ab", 32)
+	colons := strings.TrimSuffix(strings.Repeat("AB:", 32), ":")
+	rec := hs.api(tok, "POST", "/api/v2/targets", `{"host":"nas.example.nl","trust":"self-signed","pinned_fingerprint":"`+colons+`"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	tg := decodeJSON[map[string]any](t, rec)
+	id := int64(tg["id"].(float64))
+	if tg["pinned_fingerprint"] != fp || tg["pin_source"] != "manual" || tg["pinned_by"] == "" {
+		t.Fatalf("pinned: %v %v %v", tg["pinned_fingerprint"], tg["pin_source"], tg["pinned_by"])
+	}
+	if rec := hs.api(tok, "PATCH", fmt.Sprintf("/api/v2/targets/%d", id), `{"pinned_fingerprint":"nope"}`); rec.Code != http.StatusBadRequest ||
+		decodeJSON[apiErrorBody](t, rec).Error.Fields["pinned_fingerprint"] == "" {
+		t.Fatalf("bad pin: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = hs.api(tok, "PATCH", fmt.Sprintf("/api/v2/targets/%d", id), `{"pinned_fingerprint":null}`)
+	if tg := decodeJSON[map[string]any](t, rec); rec.Code != http.StatusOK || tg["pinned_fingerprint"] != "" || tg["pin_source"] != "" {
+		t.Fatalf("cleared: %d %v", rec.Code, tg)
+	}
+	if rec := hs.api(tok, "POST", "/api/v2/targets", `{"host":"web.example.nl","pinned_fingerprint":"`+fp+`"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a pin with system trust: %d %s", rec.Code, rec.Body.String())
+	}
+}

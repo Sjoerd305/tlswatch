@@ -134,8 +134,19 @@ type Target struct {
 	NodeName string
 
 	// Current state.
-	Status       string
-	PinnedFP     string
+	Status   string
+	PinnedFP string
+	// PinSource says where the pin came from: PinServer or PinNode (the
+	// first check; PinBy names the node), PinManual (set by hand) or
+	// PinAccepted (a changed certificate acknowledged; PinBy names the
+	// user); empty for a pin from before this was recorded. PinnedAt is
+	// when.
+	PinSource string
+	PinBy     string
+	PinnedAt  int64
+	// SetPin, when not nil, sets the pin by hand on save: a fingerprint,
+	// or "" to clear it so the next check learns it again.
+	SetPin       *string
 	CurrentFP    string
 	NotAfter     int64
 	TLSVersion   string

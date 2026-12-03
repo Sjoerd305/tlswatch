@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/x509"
 	"errors"
 	"strings"
 	"testing"
@@ -237,4 +238,69 @@ func TestImportRefusesAmbiguousNodeName(t *testing.T) {
 	if !errors.As(err, &ie) || !strings.Contains(err.Error(), `nodes are named "dc1"`) {
 		t.Fatalf("two confirmed nodes: %v", err)
 	}
+}
+
+// A pin set by hand is configuration and travels in the export; a pin a
+// check learned is state and does not. An import without pin keeps the
+// target's pin.
+func TestExportImportPin(t *testing.T) {
+	e := newEnv(t)
+	c := newCA(t, "appliance").cert
+	fp := probe.Fingerprint(c)
+	manual := e.target(func(t *Target) { t.Trust, t.ServerName, t.SetPin = probe.TrustSelfSigned, "", &fp })
+	learned := e.target(func(t *Target) { t.Host, t.ServerName, t.Trust = "nas.example.nl", "", probe.TrustSelfSigned })
+	e.apply(learned.ID, result(probe.Address{IP: "192.0.2.9", OK: true, Chain: []*x509.Certificate{newCA(t, "nas").cert}}))
+	doc, err := e.svc.Export(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(doc), "pin: "); n != 1 || !strings.Contains(string(doc), "pin: "+fp) {
+		t.Fatalf("pins in the export (%d):\n%s", n, doc)
+	}
+	plan, err := e.svc.PlanImport(e.ctx, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, op := range planOps(plan) {
+		if op != ImportUnchanged {
+			t.Errorf("%s: %s after a round trip", label, op)
+		}
+	}
+
+	// A file that pins the learned target by hand changes it; one without
+	// pin leaves the manual pin alone.
+	other := newCA(t, "nas2").cert
+	doc2 := "version: 1\ntargets:\n  - host: portal.example.nl\n    name: Portal\n    trust: self-signed\n    warn_pct: 0\n    crit_pct: 0\n" +
+		"  - host: nas.example.nl\n    trust: self-signed\n    warn_pct: 0\n    crit_pct: 0\n    pin: " + pemLine(other) + "\n"
+	plan, err = e.svc.PlanImport(e.ctx, []byte(doc2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ApplyImport(e.ctx, plan, false, "importer"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.svc.Target(e.ctx, manual.ID)
+	if got.PinnedFP != fp || got.PinSource != PinManual {
+		t.Fatalf("an import without pin changed the manual pin: %q %q", got.PinnedFP, got.PinSource)
+	}
+	got, _ = e.svc.Target(e.ctx, learned.ID)
+	if got.PinnedFP != probe.Fingerprint(other) || got.PinSource != PinManual || got.PinBy != "importer" {
+		t.Fatalf("imported pin: %q %q %q", got.PinnedFP, got.PinSource, got.PinBy)
+	}
+
+	bad := "version: 1\ntargets:\n  - host: x.example.nl\n    pin: " + fp + "\n"
+	if _, err := e.svc.PlanImport(e.ctx, []byte(bad)); err == nil || !strings.Contains(err.Error(), "only for trust self-signed") {
+		t.Fatal("a pin on a system-trust target was planned")
+	}
+}
+
+// pemLine is a certificate's fingerprint written with colons, as a browser
+// shows it.
+func pemLine(c *x509.Certificate) string {
+	fp := strings.ToUpper(probe.Fingerprint(c))
+	out := fp[:2]
+	for i := 2; i < len(fp); i += 2 {
+		out += ":" + fp[i:i+2]
+	}
+	return out
 }

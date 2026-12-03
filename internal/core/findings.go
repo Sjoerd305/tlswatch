@@ -258,7 +258,8 @@ func (s *Service) Acknowledge(ctx context.Context, id int64, user string, until 
 		resolved = now
 		untilU = 0
 		if f.Kind == check.CertificateChanged && f.Fingerprint != "" {
-			if _, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = ? WHERE id = ? AND trust_mode = ?", f.Fingerprint, f.TargetID, string(probe.TrustSelfSigned)); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = ?, pin_source = ?, pin_by = ?, pinned_at = ? WHERE id = ? AND trust_mode = ?",
+				f.Fingerprint, PinAccepted, user, now, f.TargetID, string(probe.TrustSelfSigned)); err != nil {
 				return f, err
 			}
 		}

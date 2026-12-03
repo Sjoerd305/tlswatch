@@ -91,6 +91,10 @@ type apiTarget struct {
 	DaysLeft       *int         `json:"days_left" doc:"Whole days until the earliest expiry on any address."`
 	NotAfter       stamp        `json:"not_after"`
 	Fingerprint    string       `json:"fingerprint" doc:"SHA-256 of the current leaf."`
+	PinnedFP       string       `json:"pinned_fingerprint" doc:"With trust self-signed: the SHA-256 of the pinned certificate; empty until the first check learns it."`
+	PinSource      string       `json:"pin_source" doc:"Where the pin came from: server or node (learned on the first check), manual (set by hand) or accepted (a changed certificate acknowledged); empty for a pin from before this was recorded."`
+	PinnedBy       string       `json:"pinned_by" doc:"The node that learned the pin, or the user who set or accepted it."`
+	PinnedAt       stamp        `json:"pinned_at"`
 	TLSVersion     string       `json:"tls_version"`
 	Grade          string       `json:"grade" doc:"A, B, C or F; empty before the first full test."`
 	GradeReasons   []string     `json:"grade_reasons"`
@@ -125,7 +129,7 @@ func toAPITarget(t core.Target, d config.Defaults, now time.Time) apiTarget {
 			TimeoutS: e.TimeoutS, Retries: e.Retries, Debounce: e.Debounce, RemindWarnS: e.RemindWarnS, RemindCritS: e.RemindCritS},
 		FirstAddress: !t.AllAddresses, SkipConfig: t.SkipLegacy, Tags: nonNil(t.Tags), Notes: t.Notes, Enabled: t.Enabled,
 		CreatedAt: stamp(t.CreatedAt), CreatedBy: t.CreatedBy, UpdatedAt: stamp(t.UpdatedAt), Status: t.Status, DaysLeft: t.DaysLeft(now),
-		NotAfter: stamp(t.NotAfter), Fingerprint: t.CurrentFP, TLSVersion: t.TLSVersion, Grade: t.Grade, GradeReasons: nonNil(t.GradeReasons), PQ: t.PQ,
+		NotAfter: stamp(t.NotAfter), Fingerprint: t.CurrentFP, PinnedFP: t.PinnedFP, PinSource: t.PinSource, PinnedBy: t.PinBy, PinnedAt: stamp(t.PinnedAt), TLSVersion: t.TLSVersion, Grade: t.Grade, GradeReasons: nonNil(t.GradeReasons), PQ: t.PQ,
 		Addresses: t.AddressCount, LastCheck: stamp(t.LastCheck), NextCheck: stamp(t.NextCheck), LastError: t.LastError}
 	if t.RenewalSet {
 		a.Renewal = "manual"
@@ -150,6 +154,7 @@ type apiTargetInput struct {
 	Protocol       *string   `json:"protocol,omitempty" doc:"tls (the default), smtp, imap, pop3, ftp or postgres."`
 	ServerName     *string   `json:"server_name,omitempty" doc:"Defaults to a DNS host; follows the host when it changes along."`
 	Trust          *string   `json:"trust,omitempty" doc:"system (the default), bundle or self-signed."`
+	PinnedFP       *string   `json:"pinned_fingerprint,omitempty" doc:"With trust self-signed: pin this certificate by hand, as its SHA-256 in hex or as PEM, so no check (and no node) sets the baseline; null learns it again on the next check."`
 	BundleID       *int64    `json:"bundle_id,omitempty"`
 	NodeID         *int64    `json:"node_id,omitempty" doc:"null or 0: this server."`
 	Renewal        *string   `json:"renewal,omitempty" doc:"auto (the default), managed or manual."`
@@ -175,7 +180,7 @@ type apiTargetInput struct {
 
 // targetNullable are the fields of apiTargetInput that take null: it
 // returns them to their default.
-var targetNullable = map[string]bool{"name": true, "port": true, "server_name": true, "bundle_id": true, "node_id": true, "expected_issuer": true,
+var targetNullable = map[string]bool{"pinned_fingerprint": true, "name": true, "port": true, "server_name": true, "bundle_id": true, "node_id": true, "expected_issuer": true,
 	"warn_days": true, "crit_days": true, "warn_pct": true, "crit_pct": true, "renewal_pct": true, "interval_s": true, "timeout_s": true,
 	"retries": true, "debounce": true, "remind_warn_s": true, "remind_crit_s": true, "channel_ids": true, "tags": true, "notes": true}
 
@@ -268,6 +273,18 @@ func (s *Server) applyTargetInput(r *http.Request, t *core.Target, in apiTargetI
 			t.RenewalSet, t.RenewalManaged = true, false
 		default:
 			errs["renewal"] = "auto, managed or manual"
+		}
+	}
+	if _, ok := raw["pinned_fingerprint"]; ok {
+		fp := ""
+		if in.PinnedFP != nil {
+			var err error
+			if fp, err = core.ParsePin(*in.PinnedFP); err != nil {
+				errs["pinned_fingerprint"] = err.Error()
+			}
+		}
+		if fp != t.PinnedFP || t.PinSource != core.PinManual && fp != "" {
+			t.SetPin = &fp
 		}
 	}
 	if _, ok := raw["expected_issuer"]; ok {

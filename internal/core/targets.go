@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -22,7 +24,7 @@ import (
 const targetCols = `t.id, t.name, t.host, t.port, t.protocol, t.servername, t.trust_mode, COALESCE(t.bundle_id, 0), COALESCE(b.name, ''),
 	t.renewal_managed, t.renewal_set, t.expected_issuer, t.warn_days, t.crit_days, t.interval_s, t.timeout_s, t.retries, t.debounce,
 	t.remind_warn_s, t.remind_crit_s, t.all_addresses, t.all_channels, t.tags, t.notes, t.enabled, t.created_at, t.created_by, t.updated_at, t.revision,
-	t.status, t.pinned_fp, t.current_fp, t.not_after, t.tls_version, t.address_count, t.last_check, t.last_error,
+	t.status, t.pinned_fp, t.pin_source, t.pin_by, t.pinned_at, t.current_fp, t.not_after, t.tls_version, t.address_count, t.last_check, t.last_error,
 	t.fail_streak, t.ok_streak, t.dns_fail_streak, t.dns_ok_streak, t.next_check, t.legacy_check, t.legacy_checked, t.legacy_accepted,
 	t.grade, t.grade_reasons, t.grade_rules, t.config_test, t.warn_pct, t.crit_pct, t.renewal_pct, t.pq,
 	COALESCE(t.node_id, 0), COALESCE(n.name, '')`
@@ -37,7 +39,7 @@ func scanTarget(r interface{ Scan(...any) error }) (Target, error) {
 	err := r.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &proto, &t.ServerName, &trust, &t.BundleID, &t.BundleName,
 		&t.RenewalManaged, &t.RenewalSet, &t.ExpectedIssuer, &warn, &crit, &interval, &timeout, &retries, &debounce,
 		&rw, &rc, &t.AllAddresses, &t.AllChannels, &tags, &t.Notes, &t.Enabled, &t.CreatedAt, &t.CreatedBy, &t.UpdatedAt, &t.Revision,
-		&t.Status, &t.PinnedFP, &t.CurrentFP, &t.NotAfter, &t.TLSVersion, &t.AddressCount, &t.LastCheck, &t.LastError,
+		&t.Status, &t.PinnedFP, &t.PinSource, &t.PinBy, &t.PinnedAt, &t.CurrentFP, &t.NotAfter, &t.TLSVersion, &t.AddressCount, &t.LastCheck, &t.LastError,
 		&t.FailStreak, &t.OkStreak, &t.DNSFail, &t.DNSOk, &t.NextCheck, &legacyCheck, &t.LegacyChecked, &legacy,
 		&t.Grade, &reasons, &t.GradeRules, &configTest, &warnPct, &critPct, &renewalPct, &t.PQ,
 		&t.NodeID, &t.NodeName)
@@ -434,7 +436,7 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 		// starts a new baseline, so its certificate is not a replacement.
 		newEndpoint := oldHost != t.Host || oldSNI != t.ServerName || oldPort != t.Port || oldProto != string(t.Protocol)
 		if newEndpoint || oldTrust != string(t.Trust) {
-			if _, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = '', next_check = 0 WHERE id = ?", t.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = '', pin_source = '', pin_by = '', pinned_at = 0, next_check = 0 WHERE id = ?", t.ID); err != nil {
 				return 0, err
 			}
 		}
@@ -469,6 +471,11 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 			}
 		}
 	}
+	if t.SetPin != nil {
+		if err := setPinTx(ctx, tx, t.ID, t.Trust, *t.SetPin, user, now); err != nil {
+			return 0, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM target_channels WHERE target_id = ?", t.ID); err != nil {
 		return 0, err
 	}
@@ -483,6 +490,62 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 		return 0, err
 	}
 	return t.ID, nil
+}
+
+// Pin sources, as targets.pin_source holds them.
+const (
+	PinServer   = "server"
+	PinNode     = "node"
+	PinManual   = "manual"
+	PinAccepted = "accepted"
+)
+
+// setPinTx sets a self-signed target's pin by hand, or clears it ("") so
+// the next check learns it again; the target is checked at once.
+func setPinTx(ctx context.Context, tx *sql.Tx, id int64, trust probe.TrustMode, fp, user string, now int64) error {
+	if fp == "" {
+		_, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = '', pin_source = '', pin_by = '', pinned_at = 0, next_check = 0 WHERE id = ?", id)
+		return err
+	}
+	if trust != probe.TrustSelfSigned {
+		return usererr.New("A pinned certificate is only for self-signed trust")
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = ?, pin_source = ?, pin_by = ?, pinned_at = ?, next_check = 0 WHERE id = ?", fp, PinManual, user, now, id)
+	return err
+}
+
+// ParsePin reads a pinned certificate as an admin gives it: a SHA-256
+// fingerprint in hex (colons, spaces and case aside) or a PEM certificate,
+// whose fingerprint is taken. Empty stays empty.
+func ParsePin(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(v, "-----BEGIN") {
+		rest := []byte(v)
+		for {
+			var b *pem.Block
+			b, rest = pem.Decode(rest)
+			if b == nil {
+				break
+			}
+			if b.Type != "CERTIFICATE" {
+				continue
+			}
+			c, err := x509.ParseCertificate(b.Bytes)
+			if err != nil {
+				return "", usererr.New("The PEM certificate does not parse")
+			}
+			return probe.Fingerprint(c), nil
+		}
+		return "", usererr.New("The PEM text holds no certificate")
+	}
+	fp := strings.ToLower(strings.NewReplacer(":", "", " ", "", "-", "").Replace(v))
+	if len(fp) != 64 || strings.Trim(fp, "0123456789abcdef") != "" {
+		return "", usererr.New("A pinned certificate is its SHA-256 fingerprint (64 hexadecimal characters) or the certificate as PEM")
+	}
+	return fp, nil
 }
 
 func uniqueTarget(err error) error {

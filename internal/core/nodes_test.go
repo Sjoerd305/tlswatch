@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"strings"
@@ -469,5 +470,17 @@ func TestConfirmRejectRace(t *testing.T) {
 		if confirmErr == nil && (err != nil || got.State != NodeConfirmed || !got.HasCredential) {
 			t.Fatalf("round %d: confirmed node after the losing reject: %+v, %v", i, got, err)
 		}
+	}
+}
+
+// A pin learned on a node's check names the node, so the target page can
+// say whose view of the network the baseline is.
+func TestNodeLearnedPinNamesTheNode(t *testing.T) {
+	e := newEnv(t)
+	n := e.confirmedNode("dc1")
+	tg := e.target(func(t *Target) { t.Trust, t.ServerName, t.NodeID = probe.TrustSelfSigned, "", n.ID })
+	tg = e.apply(tg.ID, result(probe.Address{IP: "10.0.0.9", OK: true, Chain: []*x509.Certificate{newCA(t, "appliance").cert}}))
+	if tg.PinSource != PinNode || tg.PinBy != "dc1" || tg.PinnedFP == "" {
+		t.Fatalf("node pin: %q %q %q", tg.PinSource, tg.PinBy, tg.PinnedFP)
 	}
 }

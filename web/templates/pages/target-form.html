@@ -30,6 +30,9 @@
     </div>
 
     {{template "target-trust-fields" (dict "P" $p "F" $f)}}
+    <div class="field pin-field"><label class="label" for="pin">Pinned certificate</label>
+      <textarea id="pin" name="pin" class="input mono{{if $e.pin}} invalid{{end}}" rows="2" spellcheck="false" placeholder="learned on the first check">{{$f.Pin}}</textarea>
+      <span class="help">SHA-256 fingerprint or PEM. Set it to take the baseline from you, not from the first check{{if $t.NodeID}} by the node{{end}}; empty it to learn it again.</span>{{template "err" $e.pin}}</div>
     {{template "target-schedule-fields" (dict "P" $p "F" $f)}}
     {{template "target-org-fields" (dict "P" $p "F" $f)}}
     <div class="form-foot">

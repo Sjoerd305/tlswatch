@@ -488,6 +488,9 @@ func TestSelfSignedPinning(t *testing.T) {
 	if tg.PinnedFP != probe.Fingerprint(a) || len(e.open(tg.ID)) != 0 {
 		t.Fatalf("pin %q, open %v", tg.PinnedFP, e.open(tg.ID))
 	}
+	if tg.PinSource != PinServer || tg.PinnedAt == 0 {
+		t.Fatalf("learned pin: source %q at %d", tg.PinSource, tg.PinnedAt)
+	}
 	b := newCA(t, "pfSense").cert
 	_ = now
 	e.apply(tg.ID, result(probe.Address{IP: "192.0.2.9", OK: true, Chain: []*x509.Certificate{b}}))
@@ -499,12 +502,73 @@ func TestSelfSignedPinning(t *testing.T) {
 		t.Fatal(err)
 	}
 	tg, _ = e.svc.Target(e.ctx, tg.ID)
-	if tg.PinnedFP != probe.Fingerprint(b) {
-		t.Fatal("acknowledging did not re-pin")
+	if tg.PinnedFP != probe.Fingerprint(b) || tg.PinSource != PinAccepted || tg.PinBy != "op" {
+		t.Fatalf("acknowledging did not re-pin: %q %q %q", tg.PinnedFP, tg.PinSource, tg.PinBy)
 	}
 	e.apply(tg.ID, result(probe.Address{IP: "192.0.2.9", OK: true, Chain: []*x509.Certificate{b}}))
 	if len(e.open(tg.ID)) != 0 {
 		t.Fatalf("after re-pin: %v", e.open(tg.ID))
+	}
+}
+
+// A pin set by hand is the baseline: the first check does not replace it,
+// and a different certificate is a change, not a new baseline.
+func TestManualPin(t *testing.T) {
+	e := newEnv(t)
+	want := newCA(t, "appliance").cert
+	other := newCA(t, "appliance").cert
+	fp := probe.Fingerprint(want)
+	tg := e.target(func(t *Target) { t.Trust = probe.TrustSelfSigned; t.ServerName = ""; t.SetPin = &fp })
+	if tg.PinnedFP != fp || tg.PinSource != PinManual || tg.PinBy != "test" {
+		t.Fatalf("manual pin: %q %q %q", tg.PinnedFP, tg.PinSource, tg.PinBy)
+	}
+	tg = e.apply(tg.ID, result(probe.Address{IP: "192.0.2.9", OK: true, Chain: []*x509.Certificate{other}}))
+	if tg.PinnedFP != fp || tg.PinSource != PinManual {
+		t.Fatalf("the first check replaced the manual pin: %q %q", tg.PinnedFP, tg.PinSource)
+	}
+	if _, ok := e.open(tg.ID)[check.CertificateChanged]; !ok {
+		t.Fatal("a certificate other than the manual pin is not reported")
+	}
+
+	// Cleared, the next check learns it again.
+	empty := ""
+	tg.SetPin = &empty
+	if _, err := e.svc.SaveTarget(e.ctx, tg, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	tg, _ = e.svc.Target(e.ctx, tg.ID)
+	if tg.PinnedFP != "" || tg.PinSource != "" {
+		t.Fatalf("cleared: %q %q", tg.PinnedFP, tg.PinSource)
+	}
+
+	// Only for self-signed trust.
+	sys := e.target(func(t *Target) { t.Port = 8443 })
+	sys.SetPin = &fp
+	if _, err := e.svc.SaveTarget(e.ctx, sys, "admin"); err == nil {
+		t.Fatal("a pin on a system-trust target was saved")
+	}
+}
+
+func TestParsePin(t *testing.T) {
+	c := newCA(t, "appliance").cert
+	fp := probe.Fingerprint(c)
+	colons := strings.ToUpper(fp[:2])
+	for i := 2; i < len(fp); i += 2 {
+		colons += ":" + strings.ToUpper(fp[i:i+2])
+	}
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}))
+	for _, in := range []string{fp, colons, " " + pemText + "\n"} {
+		if got, err := ParsePin(in); err != nil || got != fp {
+			t.Errorf("%.20q: %q %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"abc", fp[:63] + "g", "-----BEGIN CERTIFICATE-----\nnope\n-----END CERTIFICATE-----"} {
+		if _, err := ParsePin(in); err == nil {
+			t.Errorf("%.20q accepted", in)
+		}
+	}
+	if got, err := ParsePin("  "); got != "" || err != nil {
+		t.Errorf("empty: %q %v", got, err)
 	}
 }
 

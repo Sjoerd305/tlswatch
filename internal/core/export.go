@@ -48,14 +48,18 @@ type ExportFile struct {
 // the thresholds and probe settings of Settings › Defaults, every address
 // probed, the configuration test on, every channel, enabled.
 type TargetRecord struct {
-	Host           string    `yaml:"host"`
-	Port           int       `yaml:"port,omitempty"`
-	Protocol       string    `yaml:"protocol,omitempty"`
-	ServerName     string    `yaml:"server_name,omitempty"`
-	Name           string    `yaml:"name,omitempty"`
-	Node           string    `yaml:"node,omitempty"`
-	Trust          string    `yaml:"trust,omitempty"`
-	Bundle         string    `yaml:"bundle,omitempty"`
+	Host       string `yaml:"host"`
+	Port       int    `yaml:"port,omitempty"`
+	Protocol   string `yaml:"protocol,omitempty"`
+	ServerName string `yaml:"server_name,omitempty"`
+	Name       string `yaml:"name,omitempty"`
+	Node       string `yaml:"node,omitempty"`
+	Trust      string `yaml:"trust,omitempty"`
+	Bundle     string `yaml:"bundle,omitempty"`
+	// Pin is a pinned certificate set by hand (trust self-signed): its
+	// SHA-256. A pin learned on a check is state, not configuration, and
+	// is left out; an import without pin keeps the target's pin.
+	Pin            string    `yaml:"pin,omitempty"`
 	Renewal        string    `yaml:"renewal,omitempty"`
 	ExpectedIssuer string    `yaml:"expected_issuer,omitempty"`
 	WarnDays       *int      `yaml:"warn_days,omitempty"`
@@ -213,6 +217,9 @@ func targetRecord(t Target, r exportRefs) TargetRecord {
 	}
 	if t.Trust == probe.TrustBundle {
 		rec.Bundle = r.bundles[t.BundleID]
+	}
+	if t.PinSource == PinManual && t.Trust == probe.TrustSelfSigned {
+		rec.Pin = t.PinnedFP
 	}
 	if t.RenewalSet {
 		rec.Renewal = "manual"
@@ -628,6 +635,14 @@ func (s *Service) PlanImport(ctx context.Context, data []byte) (ImportPlan, erro
 		c := ImportChange{Op: ImportAdded, Label: endpointLabel(t), Name: t.Name, target: t}
 		if old, ok := byKey[key]; ok {
 			c.id = old.ID
+			switch {
+			case rec.Pin == "":
+				// No pin in the file keeps the target's.
+				t.PinnedFP, t.PinSource = old.PinnedFP, old.PinSource
+			case old.PinSource == PinManual && old.PinnedFP == t.PinnedFP:
+				t.SetPin = nil // the same pin, set by hand already
+			}
+			c.target = t
 			c.Diff = recordDiff(targetRecord(old, refs), targetRecord(t, refs))
 			c.Op = ImportUnchanged
 			if len(c.Diff) > 0 {
@@ -788,6 +803,17 @@ func targetFromRecord(rec TargetRecord, r exportRefs, st config.Settings) (Targe
 	}
 	if rec.Bundle != "" && t.Trust != probe.TrustBundle {
 		errs = append(errs, "bundle is only for trust bundle")
+	}
+	if rec.Pin != "" {
+		fp, err := ParsePin(rec.Pin)
+		switch {
+		case err != nil:
+			errs = append(errs, "pin: "+err.Error())
+		case t.Trust != probe.TrustSelfSigned:
+			errs = append(errs, "pin is only for trust self-signed")
+		default:
+			t.PinnedFP, t.PinSource, t.SetPin = fp, PinManual, &fp
+		}
 	}
 	if rec.Node != "" {
 		if id, msg := r.node(rec.Node); msg != "" {

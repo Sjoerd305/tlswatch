@@ -461,8 +461,15 @@ func updateTargetTx(ctx context.Context, tx *sql.Tx, t Target, r probe.Result, o
 		args = append(args, out.Grade, strings.Join(out.GradeReasons, "\n"), out.GradeRules, string(ct), out.PQ)
 	}
 	if out.PinFP != "" {
-		set = append(set, "pinned_fp=?")
-		args = append(args, out.PinFP)
+		// Learned on the first check: by this server or by the node the
+		// target is probed from, named, so the target page can say whose
+		// view the baseline is.
+		src, by := PinServer, ""
+		if t.NodeID != 0 {
+			src, by = PinNode, t.NodeName
+		}
+		set = append(set, "pinned_fp=?", "pin_source=?", "pin_by=?", "pinned_at=?")
+		args = append(args, out.PinFP, src, by, checkedAt)
 	}
 	args = append(args, t.ID)
 	// #nosec G202 -- set holds the "column=?" literals above; the values are in args

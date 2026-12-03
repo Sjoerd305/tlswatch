@@ -156,7 +156,7 @@
         <dt>Protocol</dt><dd>{{if eq (print $t.Protocol) "tls"}}tls, implicit{{else}}{{$t.Protocol}}, STARTTLS{{end}}</dd>
         <dt>Probe from</dt><dd>{{if $t.NodeID}}node {{if $p.Can "settings.manage"}}<a href="/settings/nodes/{{$t.NodeID}}">{{$t.NodeName}}</a>{{else}}{{$t.NodeName}}{{end}}{{else}}this server{{end}}</dd>
         <dt>Server name</dt><dd class="mono">{{if $t.ServerName}}{{$t.ServerName}}{{else}}<span class="muted">none</span>{{end}}</dd>
-        <dt>Trust</dt><dd>{{if eq (print $t.Trust) "bundle"}}CA bundle "{{$t.BundleName}}"{{else if eq (print $t.Trust) "self-signed"}}self-signed, pinned{{if $t.PinnedFP}} <span class="mono small">{{short $t.PinnedFP}}</span>{{end}}{{else}}system store{{end}}</dd>
+        <dt>Trust</dt><dd>{{if eq (print $t.Trust) "bundle"}}CA bundle "{{$t.BundleName}}"{{else if eq (print $t.Trust) "self-signed"}}self-signed, pinned{{if $t.PinnedFP}} <span class="mono small">{{short $t.PinnedFP}}</span>{{if eq $t.PinSource "node"}}, learned by node {{$t.PinBy}}{{else if eq $t.PinSource "server"}}, learned by this server{{else if eq $t.PinSource "manual"}}, set by {{$t.PinBy}}{{else if eq $t.PinSource "accepted"}}, accepted by {{$t.PinBy}}{{end}}{{if $t.PinnedAt}} on {{date $p.Loc $t.PinnedAt}}{{end}}{{end}}{{else}}system store{{end}}</dd>
         <dt>Renewal</dt><dd>{{if $t.RenewalManaged}}managed (ACME){{else}}manual{{end}}{{if not $t.RenewalSet}} <span class="muted">· from issuer</span>{{end}}</dd>
         {{- if $t.ExpectedIssuer}}<dt>Expected issuer</dt><dd>{{$t.ExpectedIssuer}}</dd>{{end}}
         <dt>Thresholds</dt><dd class="mono">warn {{$d.Eff.Warn}} d · crit {{$d.Eff.Crit}} d{{if $d.Eff.WarnDefault}} <span class="muted">default</span>{{end}}</dd>

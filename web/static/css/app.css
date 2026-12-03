@@ -605,6 +605,8 @@ input[type="file"].input{padding:5px 8px;height:auto}
 /* The bundle field shows only for the "CA bundle" trust mode. */
 .fgrid.trust>.bundle-field{display:none}
 .fgrid.trust:has(input[value="bundle"]:checked)>.bundle-field{display:flex}
+.form>.pin-field{display:none}
+.form:has(input[name="trust_mode"][value="self-signed"]:checked)>.pin-field{display:flex}
 
 /* ---------- Sign in ---------- */
 .login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 16px;flex-grow:1}
