@@ -122,7 +122,7 @@ func TestStoreCacheIsACopy(t *testing.T) {
 func TestGeneralValidation(t *testing.T) {
 	ctx := context.Background()
 	st, _ := newStore(t)
-	for _, bad := range []General{{BaseURL: "tlswatch.example.nl"}, {BaseURL: "ftp://x.example"}, {BaseURL: "https://"}, {BaseURL: "javascript:alert(1)"}, {TimeZone: "Mars/Olympus"}} {
+	for _, bad := range []General{{BaseURL: "tlswatch.example.nl"}, {BaseURL: "ftp://x.example"}, {BaseURL: "https://"}, {BaseURL: "javascript:alert(1)"}, {BaseURL: "https://h/$(id)"}, {BaseURL: "https://h/`id`"}, {BaseURL: "https://h/a'b"}, {BaseURL: "https://h/a;b"}, {BaseURL: "https://h/a b"}, {BaseURL: "https://user:pw@h"}, {BaseURL: "https://h/?x=1"}, {BaseURL: "https://h/#x"}, {TimeZone: "Mars/Olympus"}} {
 		if err := st.SaveGeneral(ctx, bad); err == nil {
 			t.Errorf("%+v accepted", bad)
 		}

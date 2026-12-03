@@ -154,3 +154,39 @@ func TestInstallScriptNotRoot(t *testing.T) {
 		t.Fatalf("uninstall: no corrected command in:\n%s", out)
 	}
 }
+
+// A server URL with shell syntax in it (one stored before the base URL was
+// held to a plain character set, or a host taken from a request) is text
+// in the scripts and one word in the commands, never run.
+func TestScriptsQuoteTheServer(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not found")
+	}
+	dir := t.TempDir()
+	mark := filepath.Join(dir, "ran")
+	evil := "https://h/$(touch " + mark + ")`touch " + mark + "`'; touch " + mark + "; '"
+	bin := t.TempDir()
+	stub(t, bin, "id", `echo 1000`)
+	for name, script := range map[string]string{"install": InstallScript(evil, "tok123"), "uninstall": UninstallScript(evil)} {
+		cmd := exec.Command("sh", "-s")
+		cmd.Stdin, cmd.Env = strings.NewReader(script), append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		_, _ = cmd.CombinedOutput()
+		if _, err := os.Stat(mark); err == nil {
+			t.Fatalf("%s script ran the server URL", name)
+		}
+	}
+	c := InstallCommands(evil, "tok123", "v1.0.0")
+	_, un := UninstallCommands(evil)
+	for _, line := range append(strings.Split(c.Manual, "\n"), c.Script, c.Docker, un) {
+		cmd := exec.Command("sh", "-n", "-c", line)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%q: %v %s", line, err, out)
+		}
+		if strings.Contains(line, "touch") && !strings.Contains(line, `'\''`) {
+			t.Errorf("unquoted: %s", line)
+		}
+	}
+	if got := shellArg("https://tlswatch.example.nl/agent/v1/install/abc"); got != "https://tlswatch.example.nl/agent/v1/install/abc" {
+		t.Errorf("a plain URL is quoted: %s", got)
+	}
+}

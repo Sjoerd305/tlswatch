@@ -8,6 +8,7 @@
 #   curl -fsSL @SERVER@/agent/v1/uninstall | less
 set -eu
 
+SERVER=@SERVER_Q@
 ROOT="${TLSWATCH_INSTALL_ROOT:-}" # for the tests only; empty removes from /
 DATA=/var/lib/tlswatch-node
 ENVFILE=/etc/tlswatch-node.env
@@ -20,7 +21,7 @@ die() { printf '\ntlswatch: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "this must run as root. Put sudo before sh, not before curl:
 
-    curl -fsSL @SERVER@/agent/v1/uninstall | sudo sh
+    curl -fsSL $SERVER/agent/v1/uninstall | sudo sh
 "
 
 step "Stopping the service tlswatch-node"
@@ -64,4 +65,4 @@ else
 fi
 
 echo
-echo "The node is removed from $(hostname). Delete it in tlswatch under Settings › Nodes: @SERVER@/settings/nodes"
+echo "The node is removed from $(hostname). Delete it in tlswatch under Settings › Nodes: $SERVER/settings/nodes"

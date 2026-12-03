@@ -376,12 +376,21 @@ func (d Defaults) Validate() error {
 	return nil
 }
 
+// baseURLChars are the characters a base URL may hold.
+const baseURLChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/[]%"
+
 // Validate checks the general settings.
 func (g General) Validate() error {
 	if g.BaseURL != "" {
 		u, err := url.Parse(g.BaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return errors.New("base URL must be an absolute http or https URL")
+		}
+		// The URL goes into shell commands and the node scripts, and into
+		// links in mail: only the characters a host, a port and a plain
+		// path need, so no quote, $, backtick or ; ever reaches a shell.
+		if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Trim(g.BaseURL, baseURLChars) != "" {
+			return errors.New("base URL must be a scheme, a host, an optional port and an optional path of letters, digits and - . _ ~ / %")
 		}
 	}
 	if g.TimeZone != "" {

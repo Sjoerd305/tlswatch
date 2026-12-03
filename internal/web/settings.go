@@ -956,11 +956,7 @@ func (s *Server) calendarCreate(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	scheme := "http"
-	if info(r).https {
-		scheme = "https"
-	}
-	d.NewFeed = core.CalendarURL(info(r).settings, scheme+"://"+r.Host, token)
+	d.NewFeed = core.CalendarURL(info(r).settings, s.baseURL(r), token)
 	s.render(w, r, "account", &Page{Title: "Account", Data: d})
 }
 

@@ -32,6 +32,16 @@ const Image = "ghcr.io/sjoerd305/tlswatch"
 // shellQuote quotes s for a POSIX shell.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// shellArg is s as one shell word: as it is when it holds only characters
+// no shell gives a meaning to, as a URL and a token normally do, and quoted
+// otherwise, so a command stays readable and is never more than one word.
+func shellArg(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/@%+,=[]") == "" {
+		return s
+	}
+	return shellQuote(s)
+}
+
 // InstallScript is the install script for one token: a fixed template with
 // the server URL and the token filled in.
 func InstallScript(server, token string) string {
@@ -41,13 +51,13 @@ func InstallScript(server, token string) string {
 // UninstallScript removes a node installed by the script. It needs no
 // token, so it also works when the node's binary is gone or broken.
 func UninstallScript(server string) string {
-	return strings.ReplaceAll(uninstallScript, "@SERVER@", server)
+	return strings.NewReplacer("@SERVER_Q@", shellQuote(server), "@SERVER@", server).Replace(uninstallScript)
 }
 
 // UninstallCommands are the ways to remove a node from its machine: the
 // binary's own subcommand, and the script served by the server.
 func UninstallCommands(server string) (binary, script string) {
-	return "sudo tlswatch node uninstall", fmt.Sprintf("curl -fsSL %s%s/uninstall | sudo sh", server, Prefix)
+	return "sudo tlswatch node uninstall", fmt.Sprintf("curl -fsSL %s | sudo sh", shellArg(server+Prefix+"/uninstall"))
 }
 
 // Commands are the ways to install a node, as the Add node screen shows them.
@@ -65,15 +75,16 @@ func InstallCommands(server, token, version string) Commands {
 	if IsRelease(version) {
 		tag = version
 	}
-	script := fmt.Sprintf("curl -fsSL %s%s/install/%s | sudo sh", server, Prefix, token)
+	srv, tok := shellArg(server), shellArg(token)
+	script := fmt.Sprintf("curl -fsSL %s | sudo sh", shellArg(server+Prefix+"/install/"+token))
 	return Commands{
 		Script: script,
 		Docker: fmt.Sprintf("docker run -d --name tlswatch-node --restart unless-stopped -v tlswatch-node:/data %s:%s node -server %s -token %s",
-			Image, tag, server, token),
-		Manual: fmt.Sprintf("curl -fsSL -D headers -o tlswatch '%s%s/download/linux/amd64?token=%s'\n"+
+			Image, tag, srv, tok),
+		Manual: fmt.Sprintf("curl -fsSL -D headers -o tlswatch %s\n"+
 			"tr -d '\\r' <headers | awk 'tolower($1)==\"x-tlswatch-sha256:\" {print $2 \"  tlswatch\"}' | sha256sum -c && chmod +x tlswatch\n"+
 			"./tlswatch node enrol -server %s -token %s -data ./tlswatch-node\n"+
-			"./tlswatch node -server %s -data ./tlswatch-node", server, Prefix, token, server, token, server),
+			"./tlswatch node -server %s -data ./tlswatch-node", shellQuote(server+Prefix+"/download/linux/amd64?token="+token), srv, tok, srv),
 	}
 }
 

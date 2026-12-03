@@ -497,11 +497,21 @@ func (s *Server) baseURL(r *http.Request) string {
 	}
 	host := r.Host
 	if ri.settings.General.BehindProxy {
-		if h := r.Header.Get("X-Forwarded-Host"); h != "" {
+		if h := r.Header.Get("X-Forwarded-Host"); plainHost(h) {
 			host = h
 		}
 	}
+	if !plainHost(host) {
+		host = "localhost"
+	}
 	return scheme + "://" + host
+}
+
+// plainHost reports whether h is a host with an optional port and nothing
+// else, so a link or a command built from a request header carries no
+// path, query, quote or shell syntax a client chose.
+func plainHost(h string) bool {
+	return h != "" && len(h) <= 255 && strings.Trim(h, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.:[]") == ""
 }
 
 // wantsJSON reports whether the client asked for JSON (the TypeScript API).
