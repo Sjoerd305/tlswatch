@@ -229,3 +229,37 @@ func TestCRLOnNodeForPrivateCA(t *testing.T) {
 		t.Fatalf("node fetch: %v %+v %v", asked, c, err)
 	}
 }
+
+// The CRL of a chain that does not verify is named by whoever runs the
+// endpoint, so the server fetches it only from a public address, whatever
+// the local-target setting; a trusted chain's CRL may be on a private one.
+func TestCRLOfUntrustedChainOnlyFromPublicAddresses(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer srv.Close()
+	s := &Service{}
+	if _, err := s.serverCRLFetch(true, true)(context.Background(), srv.URL+"/x.crl"); err == nil || !strings.Contains(err.Error(), "public address") {
+		t.Fatalf("untrusted chain: %v", err)
+	}
+	if hits != 0 {
+		t.Fatal("fetched from a loopback address")
+	}
+	if _, _ = s.serverCRLFetch(true, false)(context.Background(), srv.URL+"/x.crl"); hits != 1 {
+		t.Fatal("a trusted chain's CRL on an allowed local address was not fetched")
+	}
+
+	iss := crlCA(t)
+	leaf := crlLeaf(t, iss, "http://crl.example/a.crl")
+	r := probe.Result{Addresses: []probe.Address{
+		{OK: true, Chain: []*x509.Certificate{leaf, iss.cert}},
+		{OK: true, Chain: []*x509.Certificate{leaf, iss.cert}, Verified: true},
+	}}
+	refs := crlRefs(r)
+	if len(refs) != 1 || !refs[0].trusted {
+		t.Fatalf("refs %+v", refs)
+	}
+	r.Addresses = r.Addresses[:1]
+	if refs := crlRefs(r); len(refs) != 1 || refs[0].trusted {
+		t.Fatalf("unverified refs %+v", refs)
+	}
+}

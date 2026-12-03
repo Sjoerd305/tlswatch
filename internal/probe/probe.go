@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -662,6 +663,43 @@ func HasIPv6Route() bool {
 func Fingerprint(c *x509.Certificate) string {
 	sum := sha256.Sum256(c.Raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// notPublic are the ranges besides loopback, link-local and the private
+// ranges that are not reachable on the public internet: shared address
+// space (carrier-grade NAT), the IETF protocol and documentation blocks,
+// benchmarking, reserved space, the local-use NAT64 prefix, discard,
+// documentation and ORCHIDv2 in IPv6.
+var notPublic = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"64:ff9b:1::/48", "100::/64", "2001:2::/48", "2001:db8::/32", "2001:20::/28", "3fff::/20",
+	} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// IsPublicIP reports whether ip is a unicast address on the public
+// internet: not local (see IsLocalIP), private, multicast or one of the
+// special-purpose ranges.
+func IsPublicIP(ip net.IP) bool {
+	if IsLocalIP(ip) || ip.IsPrivate() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range notPublic {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsLocalIP reports loopback, link-local and unspecified addresses.

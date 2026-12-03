@@ -100,27 +100,34 @@ func (s *Service) crlEntry(ctx context.Context, crlID int64, serial string) (CRL
 func crlSerial(c *x509.Certificate) string { return fmt.Sprintf("%X", c.SerialNumber) }
 
 // crlRef is one CRL a check needs: the URL a served leaf names and the
-// issuer that must have signed it.
+// issuer that must have signed it. trusted says the leaf's chain verified
+// under the target's trust, so a CA the admin trusts named the URL, not
+// whoever runs the endpoint.
 type crlRef struct {
-	url    string
-	issuer *x509.Certificate
+	url     string
+	issuer  *x509.Certificate
+	trusted bool
 }
 
 // crlRefs returns the CRLs of the leaves r served, one per URL.
 func crlRefs(r probe.Result) []crlRef {
 	var out []crlRef
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for _, a := range r.Addresses {
 		if !a.OK || len(a.Chain) == 0 {
 			continue
 		}
 		u := crl.URL(a.Chain[0])
-		if u == "" || seen[u] {
+		if u == "" {
+			continue
+		}
+		if i, ok := seen[u]; ok {
+			out[i].trusted = out[i].trusted || a.Verified
 			continue
 		}
 		if issuer := probe.Issuer(a); issuer != nil {
-			seen[u] = true
-			out = append(out, crlRef{url: u, issuer: issuer})
+			seen[u] = len(out)
+			out = append(out, crlRef{url: u, issuer: issuer, trusted: a.Verified})
 		}
 	}
 	return out
@@ -162,12 +169,19 @@ func (s *Service) RefreshCRLs(ctx context.Context, t Target, r probe.Result, onN
 		return
 	}
 	st := s.CurrentSettings(ctx)
-	fetch, nodeID := s.serverCRLFetch(st.General.AllowLocal), int64(0)
-	if t.NodeID != 0 && t.Trust == probe.TrustBundle && onNode != nil {
-		nodeID = t.NodeID
-		fetch = func(ctx context.Context, url string) ([]byte, error) { return onNode(ctx, nodeID, url) }
-	}
+	trusted, public := s.serverCRLFetch(st.General.AllowLocal, false), s.serverCRLFetch(false, true)
 	for _, ref := range refs {
+		// The URL in a chain that does not verify is chosen by whoever
+		// runs the endpoint, who could point it into this network: it is
+		// fetched from this server, and only from a public address.
+		fetch, nodeID := public, int64(0)
+		if ref.trusted {
+			fetch = trusted
+			if t.NodeID != 0 && t.Trust == probe.TrustBundle && onNode != nil {
+				nodeID = t.NodeID
+				fetch = func(ctx context.Context, url string) ([]byte, error) { return onNode(ctx, nodeID, url) }
+			}
+		}
 		if err := s.refreshCRL(ctx, ref, fetch, nodeID); err != nil && ctx.Err() == nil && s.Log != nil {
 			s.Log.Error("crl", "url", ref.url, "err", err)
 		}
@@ -175,12 +189,21 @@ func (s *Service) RefreshCRLs(ctx context.Context, t Target, r probe.Result, onN
 }
 
 // serverCRLFetch fetches from this server through the CRL client, which
-// refuses loopback and link-local addresses as targets are refused.
-func (s *Service) serverCRLFetch(allowLocal bool) func(context.Context, string) ([]byte, error) {
+// refuses loopback and link-local addresses as targets are refused and,
+// with publicOnly, every address that is not on the public internet.
+func (s *Service) serverCRLFetch(allowLocal, publicOnly bool) func(context.Context, string) ([]byte, error) {
 	client := s.CRLClient
 	if client == nil {
 		var allow func(net.IP) error
-		if !allowLocal {
+		switch {
+		case publicOnly:
+			allow = func(ip net.IP) error {
+				if !probe.IsPublicIP(ip) {
+					return errors.New("the certificate's chain is not trusted, and its CRL is fetched only from a public address")
+				}
+				return nil
+			}
+		case !allowLocal:
 			allow = func(ip net.IP) error {
 				if probe.IsLocalIP(ip) {
 					return errors.New("loopback and link-local addresses are not fetched")
