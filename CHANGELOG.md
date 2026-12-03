@@ -4,6 +4,9 @@ Newest first, one line per change.
 
 ## Unreleased
 
+- Security: a restore refuses a database with a trigger or view tlswatch does not create itself, so a doctored "backup" cannot leave SQL behind that runs with every later write.
+- Security: `create-admin -out` and the `backup` command create their file new and owner-only before writing; an existing file or a symbolic link is refused (for `create-admin`, before the admin is created, so the command can be run again with another path).
+- Security: a CAA answer must repeat the question asked (name, type and class), not just its 16-bit ID, and metric label values are escaped exactly as the Prometheus format defines (`\\`, `\"`, `\n`) instead of with Go's quoting.
 - Security: a sealed credential opens only in the place it was sealed for. Values sealed by builds before places were bound (no additional data) used to open anywhere; they are now re-sealed with their place once at start, logged with a count, and otherwise open only during a key rotation, a backup or a restore.
 - Security: changing a password can end the API tokens too. The password form under Account and the one an admin uses under Users get "Revoke my API tokens" ("Revoke their API tokens"), ticked by default; the audit entry and the notice say how many were revoked. Before, a password changed after a suspected compromise left every API token working.
 - Security: while the settings cannot be read (a database error), a local account without TOTP is sent to the TOTP setup as if its role required it, instead of reading the defaults as "not required".

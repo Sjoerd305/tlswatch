@@ -552,5 +552,51 @@ func check(ctx context.Context, d *db.DB) error {
 	if v < 1 || tables != 3 {
 		return usererr.New("This database is not a tlswatch database")
 	}
+	return checkSchemaObjects(ctx, d)
+}
+
+// checkSchemaObjects refuses a database with a trigger or view that
+// tlswatch does not create itself. A trigger runs with every write, so one
+// added to a file handed to an admin as a backup would stay and act on
+// the restored instance.
+func checkSchemaObjects(ctx context.Context, d *db.DB) error {
+	fresh, err := db.Open(":memory:")
+	if err != nil {
+		return err
+	}
+	defer fresh.Close()
+	known := map[string]string{}
+	if err := schemaObjects(ctx, fresh, func(kind, name, sql string) { known[kind+" "+name] = sql }); err != nil {
+		return err
+	}
+	var bad string
+	err = schemaObjects(ctx, d, func(kind, name, sql string) {
+		if want, ok := known[kind+" "+name]; (!ok || want != sql) && bad == "" {
+			bad = kind + " " + name
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if bad != "" {
+		return usererr.New("The database in the backup holds a " + bad + " tlswatch does not create; it is not restored")
+	}
 	return nil
+}
+
+// schemaObjects calls fn with every trigger and view of d.
+func schemaObjects(ctx context.Context, d *db.DB, fn func(kind, name, sql string)) error {
+	rows, err := d.R.QueryContext(ctx, "SELECT type, name, COALESCE(sql, '') FROM sqlite_master WHERE type IN ('trigger', 'view')")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, name, sql string
+		if err := rows.Scan(&kind, &name, &sql); err != nil {
+			return err
+		}
+		fn(kind, name, sql)
+	}
+	return rows.Err()
 }

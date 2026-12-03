@@ -541,6 +541,32 @@ func TestBackupRotateKeyAndCreateAdmin(t *testing.T) {
 	}
 	a.db.Close()
 
+	// The copy is owner-only, and never written over a file or through a
+	// link.
+	if fi, err := os.Stat(filepath.Join(dir, "copy.db")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("backup mode: %v %v", fi, err)
+	}
+	if err := backup([]string{filepath.Join(dir, "copy.db")}); err == nil {
+		t.Fatal("backup over an existing file")
+	}
+	target := filepath.Join(dir, "elsewhere")
+	if err := os.Symlink(target, filepath.Join(dir, "via-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup([]string{filepath.Join(dir, "via-link")}); err == nil {
+		t.Fatal("backup through a link")
+	}
+	if err := createAdmin([]string{"-email", "linked@example.org", "-out", filepath.Join(dir, "via-link")}); err == nil {
+		t.Fatal("create-admin wrote its link through a symlink")
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Fatal("a file appeared at the symlink's target")
+	}
+	// A refused -out creates no admin, so the command can be run again.
+	if err := createAdmin([]string{"-email", "admin@example.org", "-out", filepath.Join(dir, "copy.db")}); err == nil {
+		t.Fatal("create-admin wrote over an existing file")
+	}
+
 	out := filepath.Join(dir, "link")
 	if err := createAdmin([]string{"-email", "admin@example.org", "-out", out}); err != nil {
 		t.Fatal(err)

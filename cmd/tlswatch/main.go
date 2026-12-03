@@ -365,14 +365,32 @@ func createAdmin(args []string) error {
 	if *email == "" {
 		return errors.New("-email is required")
 	}
+	// The link file is made before the admin, owner-only, never over an
+	// existing file or through a link (O_EXCL refuses a symlink too), so
+	// the link lands nowhere else.
+	var outFile *os.File
+	if *out != "" {
+		f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the path the operator gave
+		if err != nil {
+			return fmt.Errorf("-out: %w (give a path that does not exist yet)", err)
+		}
+		outFile = f
+		defer f.Close()
+	}
 	a, err := open()
 	if err != nil {
+		if outFile != nil {
+			_ = os.Remove(*out)
+		}
 		return err
 	}
 	defer a.db.Close()
 	ctx := context.Background()
 	u, err := a.auth.CreateUser(ctx, *email, *name, authz.Admin, auth.MethodLocal)
 	if err != nil {
+		if outFile != nil {
+			_ = os.Remove(*out)
+		}
 		return err
 	}
 	tok, err := a.auth.CreateToken(ctx, auth.TokenInvite, u.ID, auth.InviteTTL)
@@ -381,8 +399,11 @@ func createAdmin(args []string) error {
 	}
 	a.core.Audit(ctx, "cli", "user.create", "user "+u.Email, "role=admin via create-admin")
 	link := fmt.Sprintf("%s/invite?token=%s", a.linkBase(ctx), tok)
-	if *out != "" {
-		if err := os.WriteFile(*out, []byte(link+"\n"), 0o600); err != nil {
+	if outFile != nil {
+		if _, err := outFile.WriteString(link + "\n"); err != nil {
+			return fmt.Errorf("the admin exists, but the link could not be written: %w", err)
+		}
+		if err := outFile.Close(); err != nil {
 			return fmt.Errorf("the admin exists, but the link could not be written: %w", err)
 		}
 		fmt.Printf("Admin %s created. The one-time password link is in %s; it is valid for 7 days.\n", u.Email, *out)

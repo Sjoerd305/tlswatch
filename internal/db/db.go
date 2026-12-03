@@ -211,13 +211,23 @@ func (d *DB) applyMigration(ctx context.Context, conn *sql.Conn, name, body stri
 // Backup writes a consistent copy of the database to path (VACUUM INTO),
 // safe while the server runs.
 func (d *DB) Backup(ctx context.Context, path string) error {
-	if _, err := os.Stat(path); err == nil {
+	// The copy holds what the database holds: owner-only from the first
+	// byte, like it. The file is made empty first (SQLite fills an empty
+	// file), never over an existing one or through a link.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the path the operator gave
+	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("%s already exists", path)
 	}
-	if _, err := d.W.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+	if err != nil {
 		return err
 	}
-	// The copy holds what the database holds: owner-only, like it.
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if _, err := d.W.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
 	return os.Chmod(path, 0o600)
 }
 

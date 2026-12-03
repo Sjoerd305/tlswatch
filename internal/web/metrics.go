@@ -132,6 +132,12 @@ func (p promWriter) metric(name, kind, help string) {
 	fmt.Fprintf(p.w, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
 }
 
+// labelEscaper escapes a label value as the exposition format wants:
+// backslash, double quote and line feed, and nothing else, so a name in
+// another script stays as it is (Go's %q would write \u escapes the
+// format does not know).
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
 func (p promWriter) sample(name string, labels map[string]string, v float64) {
 	if len(labels) == 0 {
 		fmt.Fprintf(p.w, "%s %g\n", name, v)
@@ -144,8 +150,7 @@ func (p promWriter) sample(name string, labels map[string]string, v float64) {
 	sort.Strings(keys)
 	parts := make([]string, len(keys))
 	for i, k := range keys {
-		// %q escapes backslashes, quotes and newlines as the format wants.
-		parts[i] = fmt.Sprintf("%s=%q", k, labels[k])
+		parts[i] = k + `="` + labelEscaper.Replace(labels[k]) + `"`
 	}
 	fmt.Fprintf(p.w, "%s{%s} %g\n", name, strings.Join(parts, ","), v)
 }

@@ -147,3 +147,37 @@ func TestSystemResolver(t *testing.T) {
 		t.Fatalf("lookup: %+v %v", s, err)
 	}
 }
+
+// An answer with the right ID but another question is not taken for the
+// answer to this one.
+func TestAnswerMustRepeatTheQuestion(t *testing.T) {
+	q, id, err := build("example.nl.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := func(name string, typ dnsmessage.Type, questions int) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, Response: true})
+		_ = b.StartQuestions()
+		for i := 0; i < questions; i++ {
+			_ = b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET})
+		}
+		_ = b.StartAnswers()
+		_ = b.UnknownResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(name), Type: TypeCAA, Class: dnsmessage.ClassINET, TTL: 60},
+			dnsmessage.UnknownResource{Type: TypeCAA, Data: encode(Record{Tag: "issue", Value: "evil.example"})})
+		out, _ := b.Finish()
+		return out
+	}
+	if recs, err := parse(reply("EXAMPLE.nl.", TypeCAA, 1), id, q); err != nil || len(recs) != 1 {
+		t.Fatalf("own question (case aside): %+v %v", recs, err)
+	}
+	for name, resp := range map[string][]byte{
+		"other name":   reply("other.nl.", TypeCAA, 1),
+		"other type":   reply("example.nl.", dnsmessage.TypeTXT, 1),
+		"no question":  reply("example.nl.", TypeCAA, 0),
+		"two question": reply("example.nl.", TypeCAA, 2),
+	} {
+		if _, err := parse(resp, id, q); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

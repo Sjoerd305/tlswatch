@@ -301,19 +301,32 @@ func exchange(ctx context.Context, network, server string, q []byte, id uint16, 
 			}
 		}
 	}
-	return parse(resp, id)
+	return parse(resp, id, q)
 }
 
 // parse reads the CAA records of a reply. NXDOMAIN and an empty answer are
 // no records; any other failure is an error, since a CA must not issue on
 // one either.
-func parse(resp []byte, id uint16) ([]Record, error) {
+func parse(resp []byte, id uint16, query []byte) ([]Record, error) {
 	var p dnsmessage.Parser
 	h, err := p.Start(resp)
 	if err != nil {
 		return nil, fmt.Errorf("unreadable DNS answer: %w", err)
 	}
 	if h.ID != id {
+		return nil, errors.New("DNS answer for another query")
+	}
+	// The ID is 16 bits: the answer must also repeat the question asked,
+	// the one name, type and class, or it answers something else.
+	asked, err := question(query)
+	if err != nil {
+		return nil, err
+	}
+	qs, err := p.AllQuestions()
+	if err != nil {
+		return nil, fmt.Errorf("unreadable DNS answer: %w", err)
+	}
+	if len(qs) != 1 || qs[0].Type != asked.Type || qs[0].Class != asked.Class || !strings.EqualFold(qs[0].Name.String(), asked.Name.String()) {
 		return nil, errors.New("DNS answer for another query")
 	}
 	if h.Truncated {
@@ -325,9 +338,6 @@ func parse(resp []byte, id uint16) ([]Record, error) {
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("the resolver answered %s", strings.TrimPrefix(h.RCode.String(), "RCode"))
-	}
-	if err := p.SkipAllQuestions(); err != nil {
-		return nil, err
 	}
 	var out []Record
 	for {
@@ -355,6 +365,15 @@ func parse(resp []byte, id uint16) ([]Record, error) {
 		out = append(out, rec)
 	}
 	return out, nil
+}
+
+// question returns the one question of a query this package built.
+func question(query []byte) (dnsmessage.Question, error) {
+	var p dnsmessage.Parser
+	if _, err := p.Start(query); err != nil {
+		return dnsmessage.Question{}, err
+	}
+	return p.Question()
 }
 
 // decode reads the RDATA of a CAA record: flags, tag length, tag, value.

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjoerd305/tlswatch/internal/config"
@@ -42,5 +43,14 @@ func TestBaseURLFromRequest(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), keyReq, ri))
 	if got := s.baseURL(r); got != "https://set.example.nl" {
 		t.Errorf("configured: %s", got)
+	}
+}
+
+// Label values are escaped as the Prometheus exposition format wants.
+func TestMetricLabelEscaping(t *testing.T) {
+	var b strings.Builder
+	promWriter{w: &b}.sample("m", map[string]string{"tag": "a\\b\"c\nd", "name": "café"}, 1)
+	if got, want := b.String(), "m{name=\"café\",tag=\"a\\\\b\\\"c\\nd\"} 1\n"; got != want {
+		t.Fatalf("%q, want %q", got, want)
 	}
 }

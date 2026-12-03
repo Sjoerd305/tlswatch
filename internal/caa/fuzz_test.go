@@ -15,7 +15,7 @@ func FuzzParse(f *testing.F) {
 	f.Add(q, id)
 	f.Add([]byte{0, 1, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0}, uint16(1))
 	f.Fuzz(func(t *testing.T, resp []byte, id uint16) {
-		_, _ = parse(resp, id)
+		_, _ = parse(resp, id, q)
 	})
 }
 
