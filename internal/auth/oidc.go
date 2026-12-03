@@ -17,6 +17,8 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjoerd305/tlswatch/internal/authz"
+
+	"github.com/sjoerd305/tlswatch/internal/netguard"
 )
 
 // Google's OpenID Connect endpoints: the Google provider is the generic
@@ -138,7 +140,7 @@ func (s *Service) httpClient() *http.Client {
 	if s.HTTPClient != nil {
 		return s.HTTPClient
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return netguard.Client(10 * time.Second)
 }
 
 // Discover reads the provider configuration of an issuer, kept for an

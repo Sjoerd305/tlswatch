@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjoerd305/tlswatch/internal/netguard"
 )
 
 // TelegramSettings configure a Telegram channel. They are stored encrypted.
@@ -130,7 +132,7 @@ func (t *TelegramSender) sendOne(ctx context.Context, chat, text string) (int64,
 	}
 	client := t.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = netguard.Client(30 * time.Second)
 	}
 	form := url.Values{"chat_id": {chat}, "text": {text}, "disable_web_page_preview": {"true"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/bot"+t.S.Token+"/sendMessage", strings.NewReader(form.Encode()))

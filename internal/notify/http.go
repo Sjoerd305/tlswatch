@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjoerd305/tlswatch/internal/netguard"
 )
 
 // httpTimeout bounds one request of an HTTP transport.
@@ -30,7 +32,7 @@ func httpPost(ctx context.Context, client *http.Client, rawURL, contentType stri
 // httpSend is httpPost with another method (Matrix sends with PUT).
 func httpSend(ctx context.Context, client *http.Client, method, rawURL, contentType string, body []byte, headers map[string]string) (int, []byte, error) {
 	if client == nil {
-		client = &http.Client{Timeout: httpTimeout}
+		client = netguard.Client(httpTimeout)
 	}
 	// A webhook endpoint does not redirect; one that does would have the
 	// alert posted wherever it points. The copy leaves the caller's client

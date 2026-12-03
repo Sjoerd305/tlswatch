@@ -8,7 +8,7 @@ Then, in the browser:
 
 1. **Settings › General**: the public URL (used in alert links and as the Google redirect), the time zone, and "behind a reverse proxy" when one terminates TLS in front of tlswatch.
 2. **Settings › Channels**: an SMTP relay (host, port, STARTTLS / implicit TLS / none, username, password, sender, recipients) and/or a Telegram bot (token from @BotFather, chat IDs). Under "More types": a Slack incoming webhook (Mattermost and Rocket.Chat take the same), a Discord channel webhook, an ntfy topic (server, topic, optional access token), or a webhook of your own (URL, optional signing secret). Use **Test** on each.
-3. **Settings › Sign-in** (optional): Google client ID and secret, and a Workspace domain. Register the redirect URI shown there.
+3. **Settings › Sign-in** (optional): Google client ID and secret, and a Workspace domain, or another OpenID Connect provider. Register the redirect URI shown there. Use your organisation's own tenant as the issuer, not a shared or public one: tlswatch accepts an e-mail address the provider does not mark as verified, because Entra ID never does, so a provider where people can set any address could let one claim a user who has not signed in yet.
 4. **Settings › Users**: invite people. Password users get a one-time link (mailed through the first SMTP channel when there is one and the Public URL under Settings › General is set; otherwise you pass the link on yourself); Google users just sign in.
 5. **Targets › Add target**.
 

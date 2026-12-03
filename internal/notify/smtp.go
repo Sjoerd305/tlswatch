@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjoerd305/tlswatch/internal/netguard"
 )
 
 // SMTPSettings configure an SMTP channel. They are stored encrypted.
@@ -165,7 +167,7 @@ func permanentReply(err error) bool {
 // TLS. The connection's deadline follows ctx.
 func (s *SMTPSender) dial(ctx context.Context, tlsConf *tls.Config) (net.Conn, error) {
 	addr := net.JoinHostPort(s.S.Host, strconv.Itoa(s.S.Port))
-	d := &net.Dialer{}
+	d := netguard.Dialer(0)
 	var conn net.Conn
 	var err error
 	if s.S.encryption() == "tls" {
