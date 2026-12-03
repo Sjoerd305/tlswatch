@@ -4,6 +4,7 @@ Newest first, one line per change.
 
 ## Unreleased
 
+- Security: a single sign-on user is bound to the provider account of their first sign-in (issuer and subject, schema migration 25). A later sign-in with the same e-mail address but another account at the same provider is refused, so an address someone sets on their own account at a provider that allows unverified addresses no longer opens an existing user. Users signed in before this version are bound at their next sign-in; switching a user's login method, or changing the provider's issuer, lets the next sign-in bind again.
 - Security: sign-ins are in the audit log, not only in the server log: every sign-in with its method and address (`user.signin`), a refused password or code and a lockout of an existing account with the address (`user.signin.failed`), and a single sign-on refused after the provider answered (`user.signin.refused`). Attempts for an e-mail address without an account stay in the server log only, so nobody can fill the audit log, which is kept for a year.
 - Security: a restore refuses a database with a trigger or view tlswatch does not create itself, so a doctored "backup" cannot leave SQL behind that runs with every later write.
 - Security: `create-admin -out` and the `backup` command create their file new and owner-only before writing; an existing file or a symbolic link is refused (for `create-admin`, before the admin is created, so the command can be run again with another path).

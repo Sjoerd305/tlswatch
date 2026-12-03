@@ -475,6 +475,35 @@ func (s *Service) userinfo(ctx context.Context, cfg OIDCConfig, tok *oauth2.Toke
 	return nil
 }
 
+// ErrOtherSubject refuses a sign-in whose e-mail address matches a user
+// bound to another account at the same provider.
+var ErrOtherSubject = errors.New("this e-mail address belongs to another account at the provider than the one this user signed in with before")
+
+// bindSubject ties a user to the provider account of their first sign-in
+// (issuer and subject) and refuses another subject at the same issuer
+// later. A user not bound yet, or bound at another issuer (the provider
+// was changed), is bound to this one.
+func (s *Service) bindSubject(ctx context.Context, id int64, iss, sub string) error {
+	if iss == "" || sub == "" {
+		return ErrNotAllowed
+	}
+	res, err := s.DB.W.ExecContext(ctx, "UPDATE users SET oidc_issuer = ?, oidc_subject = ? WHERE id = ? AND (oidc_subject = '' OR oidc_issuer != ?)", iss, sub, id, iss)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	var bound string
+	if err := s.DB.W.QueryRowContext(ctx, "SELECT oidc_subject FROM users WHERE id = ?", id).Scan(&bound); err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(bound), []byte(sub)) != 1 {
+		return ErrOtherSubject
+	}
+	return nil
+}
+
 // providerUser returns the enabled user of the provider's login method
 // with the token's e-mail address, taking the name from the token when
 // none is set, the role from the role claim when one is configured, and
@@ -507,6 +536,9 @@ func (s *Service) providerUser(ctx context.Context, cfg OIDCConfig, c idClaims) 
 	}
 	if !u.Enabled || u.Method != cfg.Method() {
 		return User{}, out, ErrNotAllowed
+	}
+	if err := s.bindSubject(ctx, u.ID, c.Iss, c.Sub); err != nil {
+		return User{}, out, err
 	}
 	if mapped && role != u.Role {
 		// The last enabled admin keeps the role: the provider must not

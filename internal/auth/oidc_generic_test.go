@@ -245,3 +245,46 @@ func mustQuery(t *testing.T, raw string) url.Values {
 	}
 	return u.Query()
 }
+
+// A user is bound to the provider account of their first sign-in: the same
+// e-mail address from another subject at that issuer is refused, until
+// the login method is switched or the provider's issuer changes.
+func TestOIDCBindsSubject(t *testing.T) {
+	s, _ := newService(t)
+	s.AllowHTTP = true
+	ctx := context.Background()
+	p := newFakeIdP(t)
+	cfg := genericConfig(t, s, p)
+	u0, _ := s.CreateUser(ctx, "kc@example.nl", "", authz.Operator, MethodOIDC)
+	signIn := func(sub string) error {
+		_, st, err := s.OIDCStart(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.claims = map[string]any{"iss": p.issuer, "sub": sub, "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce, "email": "kc@example.nl"}
+		_, _, err = s.OIDCFinish(ctx, cfg, st, st.State, "the-code")
+		return err
+	}
+	if err := signIn("owner"); err != nil {
+		t.Fatalf("first sign-in: %v", err)
+	}
+	if err := signIn("owner"); err != nil {
+		t.Fatalf("again: %v", err)
+	}
+	if err := signIn("someone-else"); !errors.Is(err, ErrOtherSubject) {
+		t.Fatalf("another subject: %v", err)
+	}
+	if err := signIn(""); err == nil {
+		t.Fatal("a token without a subject signed in")
+	}
+	// Switching the login method away and back lets the next sign-in bind.
+	if err := s.UpdateUser(ctx, u0.ID, "", authz.Operator, MethodGoogle, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUser(ctx, u0.ID, "", authz.Operator, MethodOIDC, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := signIn("someone-else"); err != nil {
+		t.Fatalf("after switching the method: %v", err)
+	}
+}

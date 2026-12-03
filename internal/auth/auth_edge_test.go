@@ -68,7 +68,7 @@ func TestOIDCClaimEdgeCases(t *testing.T) {
 	cfg := OIDCConfig{ClientID: "cid", ClientSecret: "cs", Domain: "example.nl", TokenURL: srv.URL, AuthURL: srv.URL, RedirectURL: "https://w.example/cb"}
 	_, st, _ := s.OIDCStart(cfg)
 	base := func() map[string]any {
-		return map[string]any{"iss": "accounts.google.com", "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce,
+		return map[string]any{"iss": "accounts.google.com", "sub": "g-1", "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce,
 			"email": "g@example.nl", "email_verified": "true", "hd": "Example.NL", "name": "From Google"}
 	}
 	claims = base()

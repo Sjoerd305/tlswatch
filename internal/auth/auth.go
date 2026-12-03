@@ -280,6 +280,13 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role au
 	// old method gave: the sessions signed in with it, the links to set a
 	// password and the recovery codes.
 	switched := method != curMethod
+	if switched {
+		// The account bound at the old provider is not the one to expect
+		// at the new one: the next sign-in binds again.
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET oidc_issuer = '', oidc_subject = '' WHERE id = ?", id); err != nil {
+			return err
+		}
+	}
 	if !enabled || switched {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ?", id); err != nil {
 			return err

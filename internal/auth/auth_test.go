@@ -481,7 +481,7 @@ func TestOIDCFinish(t *testing.T) {
 	_, st, _ := s.OIDCStart(cfg)
 	base := func() map[string]any {
 		return map[string]any{
-			"iss": "https://accounts.google.com", "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(),
+			"iss": "https://accounts.google.com", "sub": "g-1", "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(),
 			"nonce": st.Nonce, "email": "G@example.nl", "email_verified": true, "hd": "example.nl", "name": "Gee",
 		}
 	}
