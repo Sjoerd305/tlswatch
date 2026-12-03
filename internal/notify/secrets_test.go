@@ -29,7 +29,11 @@ func TestKeptSecretsFollowTheDestination(t *testing.T) {
 		"smtp plain":    func() Channel { c := smtp; c.SMTP.Encryption, c.SMTP.Password = "none", ""; return c },
 		"smtp insecure": func() Channel { c := smtp; c.SMTP.InsecureSkipVerify, c.SMTP.Password = true, ""; return c },
 		"ntfy server":   func() Channel { c := ntfy; c.Ntfy.Server, c.Ntfy.Token = "https://evil.example", ""; return c },
-		"matrix server": func() Channel { c := matrix; c.Matrix.Homeserver, c.Matrix.Token = "https://evil.example", ""; return c },
+		"matrix server": func() Channel {
+			c := matrix
+			c.Matrix.Homeserver, c.Matrix.Token = "https://evil.example", ""
+			return c
+		},
 	} {
 		_, err := o.chans.Save(o.ctx, edit())
 		if msg, ok := usererr.Message(err); !ok || !strings.Contains(msg, "again") {

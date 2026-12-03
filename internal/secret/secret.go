@@ -14,12 +14,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // Key is the 32-byte instance key.
 type Key struct {
 	aead cipher.AEAD
 	raw  [32]byte
+	// legacy, when set, lets Open fall back to a value sealed without a
+	// context, and counts how often it did; only WithLegacy sets it.
+	legacy *atomic.Int64
 }
 
 // LoadOrCreate reads the key file, or generates one with mode 0600 when it
@@ -116,17 +120,37 @@ func (k *Key) Seal(context string, plaintext []byte) []byte {
 	return k.aead.Seal(nonce, nonce, plaintext, []byte(context))
 }
 
-// Open decrypts what Seal produced for context. A value sealed by a build
-// before contexts existed (no additional data) still opens; a key rotation
-// or a restore re-seals it with its context.
+// Open decrypts what Seal produced for context. A value sealed for another
+// context, or without one, does not open.
 func (k *Key) Open(context string, sealed []byte) ([]byte, error) {
 	n := k.aead.NonceSize()
 	if len(sealed) < n {
 		return nil, errors.New("ciphertext too short")
 	}
 	pt, err := k.aead.Open(nil, sealed[:n], sealed[n:], []byte(context))
-	if err != nil && context != "" {
-		return k.aead.Open(nil, sealed[:n], sealed[n:], nil)
+	if err != nil && context != "" && k.legacy != nil {
+		if pt, err = k.aead.Open(nil, sealed[:n], sealed[n:], nil); err == nil {
+			k.legacy.Add(1)
+		}
 	}
 	return pt, err
+}
+
+// WithLegacy returns the key for re-sealing: its Open also opens a value
+// sealed by a build before contexts existed (no additional data). Only a
+// key rotation, a restore and the upgrade at start use it, each re-sealing
+// what it opens with its context.
+func (k *Key) WithLegacy() *Key {
+	c := *k
+	c.legacy = new(atomic.Int64)
+	return &c
+}
+
+// LegacyOpened returns how many values a key from WithLegacy opened only
+// without a context.
+func (k *Key) LegacyOpened() int64 {
+	if k.legacy == nil {
+		return 0
+	}
+	return k.legacy.Load()
 }

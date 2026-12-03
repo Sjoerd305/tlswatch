@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjoerd305/tlswatch/internal/auth"
 	"github.com/sjoerd305/tlswatch/internal/authz"
+	tlsbackup "github.com/sjoerd305/tlswatch/internal/backup"
 	"github.com/sjoerd305/tlswatch/internal/config"
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/db"
@@ -229,6 +230,12 @@ func open() (*app, error) {
 	}
 	if created {
 		a.log.Info("generated a new secret key; keep it with the database backups", "file", b.SecretKeyFile)
+	}
+	if n, err := tlsbackup.UpgradeSealed(context.Background(), d, key); err != nil {
+		_ = d.Close()
+		return nil, fmt.Errorf("re-sealing stored credentials: %w", err)
+	} else if n > 0 {
+		a.log.Info("re-sealed stored credentials an older version sealed without their place", "count", n)
 	}
 	a.db, a.key = d, key
 	a.settings = config.NewStore(d, key)
@@ -454,6 +461,7 @@ func rotateKey() error {
 		return err
 	}
 	defer tx.Rollback()
+	old = old.WithLegacy() // values sealed by builds before contexts are re-sealed with theirs
 	n, unreadable, err := notify.Reencrypt(ctx, tx, old, next)
 	if err != nil {
 		return err

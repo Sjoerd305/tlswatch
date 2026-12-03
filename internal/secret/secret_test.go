@@ -45,8 +45,23 @@ func TestSealContext(t *testing.T) {
 	if pt, err := k.Open("channels.settings", sealed); err != nil || string(pt) != "pw" {
 		t.Fatalf("own place: %q %v", pt, err)
 	}
+	// A value sealed without a context (by a build before contexts) opens
+	// only through WithLegacy, which counts it, never in normal use.
 	legacy := k.Seal("", []byte("old"))
-	if pt, err := k.Open("channels.settings", legacy); err != nil || string(pt) != "old" {
-		t.Fatalf("legacy value: %q %v", pt, err)
+	if _, err := k.Open("channels.settings", legacy); err == nil {
+		t.Fatal("a value without a context opened in normal use")
+	}
+	lk := k.WithLegacy()
+	if pt, err := lk.Open("channels.settings", legacy); err != nil || string(pt) != "old" || lk.LegacyOpened() != 1 {
+		t.Fatalf("legacy value: %q %v %d", pt, err, lk.LegacyOpened())
+	}
+	if pt, err := lk.Open("channels.settings", sealed); err != nil || string(pt) != "pw" || lk.LegacyOpened() != 1 {
+		t.Fatalf("a current value counted as legacy: %q %v %d", pt, err, lk.LegacyOpened())
+	}
+	if _, err := lk.Open("nodes.token_sealed", sealed); err == nil {
+		t.Fatal("WithLegacy opened a value in another place")
+	}
+	if k.LegacyOpened() != 0 {
+		t.Fatal("WithLegacy changed the original key")
 	}
 }

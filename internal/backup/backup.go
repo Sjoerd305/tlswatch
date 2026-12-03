@@ -23,6 +23,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -204,6 +205,13 @@ func reseal(ctx context.Context, path string, from, to *secret.Key) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := resealTx(ctx, tx, from.WithLegacy(), to); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func resealTx(ctx context.Context, tx *sql.Tx, from, to *secret.Key) error {
 	if _, _, err := notify.Reencrypt(ctx, tx, from, to); err != nil {
 		return err
 	}
@@ -220,7 +228,27 @@ func reseal(ctx context.Context, path string, from, to *secret.Key) error {
 	if _, _, err := auth.ReencryptTOTP(ctx, tx, from, to); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
+}
+
+// UpgradeSealed re-seals, under the same key, the credentials a build
+// before sealing contexts stored without one, which no longer open in
+// normal use. It runs at start; when there are none, nothing is written.
+func UpgradeSealed(ctx context.Context, d *db.DB, k *secret.Key) (int64, error) {
+	tx, err := d.W.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	from := k.WithLegacy()
+	if err := resealTx(ctx, tx, from, k); err != nil {
+		return 0, err
+	}
+	n := from.LegacyOpened()
+	if n == 0 {
+		return 0, nil
+	}
+	return n, tx.Commit()
 }
 
 type encWriter struct {

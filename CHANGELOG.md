@@ -4,6 +4,7 @@ Newest first, one line per change.
 
 ## Unreleased
 
+- Security: a sealed credential opens only in the place it was sealed for. Values sealed by builds before places were bound (no additional data) used to open anywhere; they are now re-sealed with their place once at start, logged with a count, and otherwise open only during a key rotation, a backup or a restore.
 - Security: changing a password can end the API tokens too. The password form under Account and the one an admin uses under Users get "Revoke my API tokens" ("Revoke their API tokens"), ticked by default; the audit entry and the notice say how many were revoked. Before, a password changed after a suspected compromise left every API token working.
 - Security: while the settings cannot be read (a database error), a local account without TOTP is sent to the TOTP setup as if its role required it, instead of reading the defaults as "not required".
 - Security: the notice shown after a redirect is set under the `__Host-` name over HTTPS, like the session cookie, so it is cleared after it is shown and a sibling subdomain cannot plant one.
