@@ -423,6 +423,7 @@ func TestMetrics(t *testing.T) {
 		`tlswatch_build_info{version="test"} 1`,
 		`tlswatch_targets{status="pending"} 1`,
 		`# TYPE tlswatch_checks_total counter`,
+		`tlswatch_audit_failures_total 0`,
 		`tlswatch_alerts{state="failed"} 0`,
 	} {
 		if !strings.Contains(body, want) {

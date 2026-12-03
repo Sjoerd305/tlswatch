@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/caa"
@@ -388,6 +389,9 @@ type Service struct {
 	Key *secret.Key
 	Now func() time.Time
 	Log *slog.Logger
+	// auditFailures counts audit entries the database refused.
+	auditFailures atomic.Int64
+
 	// CTClient and CTBase are the HTTP client and API root the Certificate
 	// Transparency source uses; nil and "" mean the real ones.
 	CTClient *http.Client
@@ -448,13 +452,32 @@ func intPtr(n sql.NullInt64) *int {
 	return &v
 }
 
-// Audit records a change in the tool itself.
+// Audit records a change in the tool itself. Every entry also goes to the
+// server log as an "audit" line, so a log collector keeps a copy that a
+// later change to the database cannot alter; an entry the database refused
+// is logged as an error and counted (AuditFailures), and the change it
+// records stands.
 func (s *Service) Audit(ctx context.Context, user, action, object, details string) {
-	if _, err := s.DB.W.ExecContext(ctx, "INSERT INTO audit(at, user_email, action, object, details) VALUES(?,?,?,?,?)",
-		s.now().Unix(), user, action, object, details); err != nil && s.Log != nil {
-		s.Log.Error("audit", "err", err)
+	at := s.now().Unix()
+	_, err := s.DB.W.ExecContext(ctx, "INSERT INTO audit(at, user_email, action, object, details) VALUES(?,?,?,?,?)",
+		at, user, action, object, details)
+	if err != nil {
+		s.auditFailures.Add(1)
 	}
+	if s.Log == nil {
+		return
+	}
+	attrs := []any{"at", at, "user", user, "action", action, "object", object, "details", details}
+	if err != nil {
+		s.Log.Error("audit entry not stored", append(attrs, "err", err)...)
+		return
+	}
+	s.Log.Info("audit", attrs...)
 }
+
+// AuditFailures counts the audit entries the database refused since the
+// process started.
+func (s *Service) AuditFailures() int64 { return s.auditFailures.Load() }
 
 // CurrentSettings returns the current settings; a load error is logged and
 // the defaults are used.

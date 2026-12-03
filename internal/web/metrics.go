@@ -82,6 +82,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	p.metric("tlswatch_audit_failures_total", "counter", "Audit entries the database refused since the process started; each is in the server log.")
+	p.sample("tlswatch_audit_failures_total", nil, float64(s.Core.AuditFailures()))
 	p.metric("tlswatch_checks_total", "counter", "Checks stored since the process started.")
 	p.sample("tlswatch_checks_total", nil, float64(st.Checks))
 	p.metric("tlswatch_scheduler_backlog", "gauge", "Checks due and not yet started.")
