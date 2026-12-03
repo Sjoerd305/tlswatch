@@ -89,12 +89,12 @@ func (c Channel) KindLabel() string {
 // Validate checks the channel and its settings.
 func (c Channel) Validate() error {
 	if strings.TrimSpace(c.Name) == "" {
-		return errors.New("Name is required")
+		return errors.New("name is required")
 	}
 	switch c.MinSeverity {
 	case "info", "warning", "critical":
 	default:
-		return errors.New("Severity floor must be info, warning or critical")
+		return errors.New("severity floor must be info, warning or critical")
 	}
 	switch c.Kind {
 	case KindSMTP:

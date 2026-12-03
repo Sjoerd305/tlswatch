@@ -27,10 +27,10 @@ func (s MatrixSettings) Validate() error {
 		return err
 	}
 	if !strings.HasPrefix(s.RoomID, "!") || !strings.Contains(s.RoomID, ":") {
-		return errors.New("Room ID must look like !abc123:example.org (Room settings › Advanced); an alias (#room:server) will not do")
+		return errors.New("room ID must look like !abc123:example.org (Room settings › Advanced); an alias (#room:server) will not do")
 	}
 	if strings.TrimSpace(s.Token) == "" {
-		return errors.New("Access token is required")
+		return errors.New("access token is required")
 	}
 	return nil
 }

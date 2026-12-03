@@ -88,7 +88,6 @@ type reqInfo struct {
 	settings config.Settings
 	ip       string
 	https    bool
-	csrf     string // pre-session CSRF token for the sign-in forms
 }
 
 func info(r *http.Request) *reqInfo {

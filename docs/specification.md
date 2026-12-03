@@ -689,7 +689,7 @@ LICENSE, README.md, CONTRIBUTING.md, SECURITY.md, CHANGELOG.md
 **CI** on GitHub Actions:
 
 1. Frontend: `npm ci`, `npm audit --audit-level=low`, `check-deps` (typescript only), `tsc`, `node --test`.
-2. Backend: `gofmt -l`, `go vet`, `go test -race ./...`, `govulncheck`, `gosec`. The fuzz targets' seed corpora run as part of `go test`; `go test -fuzz=<target>` in a package runs one for longer.
+2. Backend: `gofmt -l`, `go vet`, `staticcheck`, `go test -race ./...`, `govulncheck`, `gosec`. The fuzz targets' seed corpora run as part of `go test`; `go test -fuzz=<target>` in a package runs one for longer.
 3. Upgrade: the oldest release (`v0.1.0`) is downloaded, its checksum checked against the signed `SHA256SUMS`, and run with a fresh database; `internal/upgradetest` fills it through its own web UI as a user would (the first admin, a target on a local TLS server, a webhook channel with a signing secret, a check and the alert it sends), stops it, and starts this build on the same database, which must sign in the same admin, show the target, its finding and the channel, send a test message the receiver can verify with the secret stored by the old release, and check again. The build job waits for it.
 4. Build: binaries for the three platforms and the Docker image, pushed to `ghcr.io` on a tag. The release workflow runs the same frontend and backend jobs on the tagged commit first and publishes nothing when they fail; the release notes are generated from the commits since the previous tag. A `v0.0.x` tag is a test release: marked as a prerelease and not moving the image's `latest` tag.
 5. Renovate or Dependabot for pinned dependencies and action digests.

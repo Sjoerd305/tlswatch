@@ -22,7 +22,7 @@ tlswatch is a self-hosted Go binary with a server-rendered web UI that monitors 
 ```sh
 make build      # frontend (tsc) + CGO-free Go binary ./tlswatch
 make test       # node --test, check-deps, go test -race ./...
-make lint       # gofmt, go vet, govulncheck, gosec
+make lint       # gofmt, go vet, staticcheck, govulncheck, gosec
 make openapi    # rewrite docs/openapi.json after an intended API change
 make run        # throw-away instance on http://127.0.0.1:8080, data in ./tmp/dev
 ```

@@ -22,12 +22,12 @@ type PagerDutySettings struct {
 // Validate checks the settings before they are saved.
 func (s PagerDutySettings) Validate() error {
 	if len(strings.TrimSpace(s.RoutingKey)) != 32 {
-		return errors.New("Integration key must be the 32 characters of an Events API v2 integration")
+		return errors.New("integration key must be the 32 characters of an Events API v2 integration")
 	}
 	switch s.Region {
 	case "", "us", "eu":
 	default:
-		return errors.New("Region must be US or EU")
+		return errors.New("region must be US or EU")
 	}
 	return nil
 }

@@ -381,7 +381,7 @@ func (g General) Validate() error {
 	if g.BaseURL != "" {
 		u, err := url.Parse(g.BaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return errors.New("Base URL must be an absolute http or https URL")
+			return errors.New("base URL must be an absolute http or https URL")
 		}
 	}
 	if g.TimeZone != "" {

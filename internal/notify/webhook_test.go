@@ -17,12 +17,12 @@ func TestWebhookSend(t *testing.T) {
 	var sig, sev, ref string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
-			http.Error(w, "bad request", 400)
+			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
 		if err := VerifySignature("s3cret", body, r.Header.Get("X-TLSWatch-Signature")); err != nil {
-			http.Error(w, err.Error(), 401)
+			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 		sig, sev, ref = r.Header.Get("X-TLSWatch-Signature"), r.Header.Get("X-TLSWatch-Severity"), r.Header.Get("X-TLSWatch-Ref")
