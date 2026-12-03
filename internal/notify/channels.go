@@ -190,12 +190,29 @@ func (c *Channel) ClearSecrets() {
 }
 
 // keepSecrets fills every empty credential of c from old, so that a form
-// field left empty keeps the stored value.
-func (c *Channel) keepSecrets(old Channel) {
+// field left empty keeps the stored value. A credential that is sent to
+// the destination (the SMTP password, the ntfy and Matrix tokens) is kept
+// only while the destination stays the same: otherwise anyone who may
+// edit the channel could point it at a host of their own, press Test and
+// read a secret the UI never shows.
+func (c *Channel) keepSecrets(old Channel) error {
 	keep := func(dst *string, src string) {
 		if *dst == "" {
 			*dst = src
 		}
+	}
+	same := func(a, b string) bool {
+		return strings.EqualFold(strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(strings.TrimSpace(b), "/"))
+	}
+	if c.SMTP.Password == "" && old.SMTP.Password != "" &&
+		(!same(c.SMTP.Host, old.SMTP.Host) || c.SMTP.Port != old.SMTP.Port || c.SMTP.encryption() != old.SMTP.encryption() || c.SMTP.InsecureSkipVerify && !old.SMTP.InsecureSkipVerify) {
+		return errors.New("enter the password again: the stored one is kept only while the host, port and encryption stay the same")
+	}
+	if c.Ntfy.Token == "" && old.Ntfy.Token != "" && !same(c.Ntfy.server(), old.Ntfy.server()) {
+		return errors.New("enter the access token again: the stored one is kept only while the server stays the same")
+	}
+	if c.Matrix.Token == "" && old.Matrix.Token != "" && !same(c.Matrix.Homeserver, old.Matrix.Homeserver) {
+		return errors.New("enter the access token again: the stored one is kept only while the homeserver stays the same")
 	}
 	keep(&c.SMTP.Password, old.SMTP.Password)
 	keep(&c.Telegram.Token, old.Telegram.Token)
@@ -206,6 +223,7 @@ func (c *Channel) keepSecrets(old Channel) {
 	keep(&c.Teams.WebhookURL, old.Teams.WebhookURL)
 	keep(&c.Matrix.Token, old.Matrix.Token)
 	keep(&c.PagerDuty.RoutingKey, old.PagerDuty.RoutingKey)
+	return nil
 }
 
 // Channels stores channels with their settings encrypted under the key.
@@ -433,7 +451,9 @@ func (s *Channels) Save(ctx context.Context, c Channel) (int64, error) {
 			return 0, err
 		}
 		c.Kind = old.Kind
-		c.keepSecrets(old)
+		if err := c.keepSecrets(old); err != nil {
+			return 0, usererr.Wrap(err)
+		}
 	}
 	if err := c.Validate(); err != nil {
 		return 0, usererr.Wrap(err)
