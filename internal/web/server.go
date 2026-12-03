@@ -186,7 +186,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			s.Log.Error("settings", "request_id", ri.id, "err", safeLogError(r, err))
 		}
 		ri.settings, ri.settingsErr = st, err
-		ri.ip, ri.https = clientInfo(r, st.General.BehindProxy)
+		ri.ip, ri.https = clientInfo(r, st.General)
 		if strings.HasPrefix(st.General.BaseURL, "https://") {
 			ri.https = true
 		}
@@ -378,22 +378,31 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // says X-Forwarded-Proto: https is believed about the scheme alone, so the
 // cookies of a fresh install behind a TLS proxy are Secure from the first
 // sign-in; the address is never taken from a header until then.
-func clientInfo(r *http.Request, behindProxy bool) (string, bool) {
+func clientInfo(r *http.Request, g config.General) (string, bool) {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		ip = r.RemoteAddr
 	}
 	https := r.TLS != nil
-	if !behindProxy && !https && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+	if !g.BehindProxy && !https && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 		if peer := net.ParseIP(ip); peer != nil && (peer.IsLoopback() || peer.IsPrivate()) {
 			https = true
 		}
 	}
-	if behindProxy {
+	if g.ProxyTrusted(ip) {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			// From the right: the last address the proxy added, past any
+			// other trusted proxy in a chain of them.
 			parts := strings.Split(xff, ",")
-			if last := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(last) != nil {
+			for i := len(parts) - 1; i >= 0; i-- {
+				last := strings.TrimSpace(parts[i])
+				if net.ParseIP(last) == nil {
+					break
+				}
 				ip = last
+				if g.TrustedProxies == "" || !g.ProxyTrusted(last) {
+					break
+				}
 			}
 		}
 		if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
@@ -500,7 +509,7 @@ func (s *Server) baseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	host := r.Host
-	if ri.settings.General.BehindProxy {
+	if peer, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && ri.settings.General.ProxyTrusted(peer) {
 		if h := r.Header.Get("X-Forwarded-Host"); plainHost(h) {
 			host = h
 		}

@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -103,7 +104,11 @@ type Thresholds struct {
 type General struct {
 	BaseURL     string `json:"base_url"`
 	BehindProxy bool   `json:"behind_proxy"`
-	AllowLocal  bool   `json:"allow_local"`
+	// TrustedProxies are the addresses and CIDR ranges of the reverse
+	// proxies, separated by spaces or commas. With BehindProxy, forwarded
+	// headers are believed only from a peer in it; empty, from any peer.
+	TrustedProxies string `json:"trusted_proxies"`
+	AllowLocal     bool   `json:"allow_local"`
 	// PublicDiscovery lets a discovery scan cover public address ranges;
 	// off, a scan takes private ranges only.
 	PublicDiscovery bool `json:"public_discovery"`
@@ -376,6 +381,51 @@ func (d Defaults) Validate() error {
 	return nil
 }
 
+// ParseProxies reads a list of addresses and CIDR ranges separated by
+// spaces or commas; a bare address is a range of one.
+func ParseProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' || r == '\r' }) {
+		if p, err := netip.ParsePrefix(f); err == nil {
+			out = append(out, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(f)
+		if err != nil {
+			return nil, fmt.Errorf("trusted proxies: %q is not an address or a CIDR range", f)
+		}
+		out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+	}
+	return out, nil
+}
+
+// ProxyTrusted reports whether forwarded headers from the peer at ip are
+// believed: behind a proxy, from any peer while no trusted proxies are
+// set, otherwise only from one in the list.
+func (g General) ProxyTrusted(ip string) bool {
+	if !g.BehindProxy {
+		return false
+	}
+	list, err := ParseProxies(g.TrustedProxies)
+	if err != nil {
+		return false
+	}
+	if len(list) == 0 {
+		return true
+	}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range list {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
 // baseURLChars are the characters a base URL may hold.
 const baseURLChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/[]%"
 
@@ -392,6 +442,9 @@ func (g General) Validate() error {
 		if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Trim(g.BaseURL, baseURLChars) != "" {
 			return errors.New("base URL must be a scheme, a host, an optional port and an optional path of letters, digits and - . _ ~ / %")
 		}
+	}
+	if _, err := ParseProxies(g.TrustedProxies); err != nil {
+		return err
 	}
 	if g.TimeZone != "" {
 		if _, err := time.LoadLocation(g.TimeZone); err != nil {
@@ -752,6 +805,13 @@ var envVars = []envVar{
 		return nil
 	}},
 	{"behind_proxy", "TLSWATCH_BEHIND_PROXY", boolVar(func(st *Settings) *bool { return &st.General.BehindProxy })},
+	{"trusted_proxies", "TLSWATCH_TRUSTED_PROXIES", func(st *Settings, v string) error {
+		if _, err := ParseProxies(v); err != nil {
+			return err
+		}
+		st.General.TrustedProxies = v
+		return nil
+	}},
 	{"allow_local", "TLSWATCH_ALLOW_LOCAL", boolVar(func(st *Settings) *bool { return &st.General.AllowLocal })},
 	{"public_discovery", "TLSWATCH_PUBLIC_DISCOVERY", boolVar(func(st *Settings) *bool { return &st.General.PublicDiscovery })},
 	{"server_discovery", "TLSWATCH_SERVER_DISCOVERY", boolVar(func(st *Settings) *bool { return &st.General.ServerDiscovery })},

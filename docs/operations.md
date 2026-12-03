@@ -26,7 +26,7 @@ A plausible bearer token requires a database lookup even when its address is blo
 
 ### Example proxy configurations
 
-tlswatch listens on `127.0.0.1:8080` by default; the proxy terminates TLS and forwards to it. Three things matter beyond a plain forward: the forwarded headers (and **Behind a reverse proxy** switched on, or `TLSWATCH_BEHIND_PROXY=true`), a read timeout above the 55 seconds nodes hold `GET /agent/v1/jobs` open, and room for a backup upload (1 GB at most) and its download, which may take minutes. Set the public URL to the address the proxy serves.
+tlswatch listens on `127.0.0.1:8080` by default; the proxy terminates TLS and forwards to it. Three things matter beyond a plain forward: the forwarded headers (and **Behind a reverse proxy** switched on, or `TLSWATCH_BEHIND_PROXY=true`), a read timeout above the 55 seconds nodes hold `GET /agent/v1/jobs` open, and room for a backup upload (1 GB at most) and its download, which may take minutes. Set the public URL to the address the proxy serves. If tlswatch can also be reached other than through the proxy (the container port published on the host, say), list the proxy's address under **Trusted proxies** (`TLSWATCH_TRUSTED_PROXIES`), so a client connecting directly cannot set its own address and scheme in forwarded headers; behind a chain of proxies, list them all.
 
 Caddy, which gets and renews its own certificate:
 
@@ -78,6 +78,7 @@ Only `TLSWATCH_LISTEN`, `TLSWATCH_DB`, `TLSWATCH_SECRET_KEY_FILE`, `TLSWATCH_LOG
 | --- | --- |
 | `TLSWATCH_BASE_URL` | General › Public URL |
 | `TLSWATCH_BEHIND_PROXY` | General › Behind a reverse proxy |
+| `TLSWATCH_TRUSTED_PROXIES` | General › Trusted proxies (addresses or CIDR ranges, separated by spaces or commas) |
 | `TLSWATCH_ALLOW_LOCAL` | General › Allow loopback and link-local targets |
 | `TLSWATCH_PUBLIC_DISCOVERY` | General › Allow discovery of public addresses |
 | `TLSWATCH_SERVER_DISCOVERY` | General › Allow discovery scans from this server (`false`: scans run from nodes only; for a server in a hosting network) |

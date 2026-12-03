@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/authz"
+	"github.com/sjoerd305/tlswatch/internal/config"
 )
 
 // muxRoute is one route as routes.go registers it.
@@ -383,21 +384,50 @@ func TestClientAddressIgnoresForwardedForUntilTrusted(t *testing.T) {
 	req := httptest.NewRequest("POST", "/login", nil)
 	req.RemoteAddr = "198.51.100.4:5555"
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
-	if ip, _ := clientInfo(req, false); ip != "198.51.100.4" {
+	if ip, _ := clientInfo(req, config.General{}); ip != "198.51.100.4" {
 		t.Fatalf("untrusted X-Forwarded-For used: %s", ip)
 	}
 	req.Header.Set("X-Forwarded-For", "203.0.113.9, 192.0.2.77")
-	if ip, _ := clientInfo(req, true); ip != "192.0.2.77" {
+	if ip, _ := clientInfo(req, config.General{BehindProxy: true}); ip != "192.0.2.77" {
 		t.Fatalf("behind a proxy: %s, want the last hop", ip)
 	}
 	req.Header.Set("X-Forwarded-For", "not-an-ip")
-	if ip, _ := clientInfo(req, true); ip != "198.51.100.4" {
+	if ip, _ := clientInfo(req, config.General{BehindProxy: true}); ip != "198.51.100.4" {
 		t.Fatalf("garbage X-Forwarded-For: %s", ip)
 	}
 	// A public peer is not believed about https either.
 	req.Header.Set("X-Forwarded-Proto", "https")
-	if _, https := clientInfo(req, false); https {
+	if _, https := clientInfo(req, config.General{}); https {
 		t.Fatal("a public peer's X-Forwarded-Proto was believed")
+	}
+
+	// With trusted proxies set, only a peer in the list is believed, and
+	// a chain of trusted proxies is walked back to the client.
+	g := config.General{BehindProxy: true, TrustedProxies: "10.0.0.0/8, 192.0.2.1"}
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.1.2.3")
+	if ip, https := clientInfo(req, g); ip != "198.51.100.4" || https {
+		t.Fatalf("a peer outside the trusted proxies was believed: %s %v", ip, https)
+	}
+	req.RemoteAddr = "192.0.2.1:443"
+	if ip, https := clientInfo(req, g); ip != "203.0.113.9" || !https {
+		t.Fatalf("from a trusted proxy: %s %v, want the client past the chain", ip, https)
+	}
+	req.RemoteAddr = "[::ffff:10.9.9.9]:443"
+	if ip, _ := clientInfo(req, g); ip != "203.0.113.9" {
+		t.Fatalf("a trusted proxy in IPv4-mapped form: %s", ip)
+	}
+}
+
+func TestTrustedProxiesValidated(t *testing.T) {
+	for _, v := range []string{"10.0.0.0/8", "192.0.2.1 2001:db8::/32", "10.0.0.1,10.0.0.2", ""} {
+		if err := (config.General{TrustedProxies: v}).Validate(); err != nil {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"proxy.example", "10.0.0.0/33", "300.1.1.1"} {
+		if err := (config.General{TrustedProxies: v}).Validate(); err == nil {
+			t.Errorf("%q accepted", v)
+		}
 	}
 }
 
