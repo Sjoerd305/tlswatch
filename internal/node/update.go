@@ -87,6 +87,10 @@ func (c *Client) update(ctx context.Context, version string) error {
 		c.updateFailed("this node reaches the server over plain http (-insecure) and does not replace its binary over it")
 		return nil
 	}
+	if IsRelease(version) && releaseOlder(version, MinRelease) {
+		c.updateFailed(fmt.Sprintf("%s is older than %s, the oldest release this node takes; to go back that far, install the node again by hand", version, MinRelease))
+		return nil
+	}
 	c.Log.Info("updating to the server's version", "from", c.Version, "to", version)
 	c.running.Wait()
 	exe, err := c.executable()

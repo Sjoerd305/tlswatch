@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -14,6 +15,36 @@ import (
 // whose checksum is in a SHA256SUMS this key signed, so a server, or anyone
 // who can edit a GitHub release, cannot hand a node a binary of their own.
 var ReleasePublicKey = mustPublicKey("fb6a41105b04c9cba82343f71a4ced0e3f42d85dc9808d018e8193eb802296ab")
+
+// MinRelease is the oldest release a node replaces its binary with. The
+// release key makes sure a node only runs tlswatch, but a compromised
+// server could still send a node back to an older release with a known
+// flaw; this floor, built into the signed binary, stops that. Raise it in
+// a release that fixes a security problem in the node, to that release.
+// It never needs lowering: going back past it means installing the node
+// again by hand. v0.1.6 is the first release that has this check, so a
+// node cannot be sent back to one without it.
+var MinRelease = "v0.1.6"
+
+// releaseOlder reports whether release a (vX.Y.Z) is older than b.
+func releaseOlder(a, b string) bool {
+	pa, pb := releaseParts(a), releaseParts(b)
+	for i := range pa {
+		if pa[i] != pb[i] {
+			return pa[i] < pb[i]
+		}
+	}
+	return false
+}
+
+func releaseParts(v string) [3]int {
+	var p [3]int
+	for i, f := range strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3) {
+		n, _ := strconv.Atoi(f)
+		p[i] = n
+	}
+	return p
+}
 
 // HeaderSumsSignature carries the hex Ed25519 signature of a SHA256SUMS
 // body served by the server.

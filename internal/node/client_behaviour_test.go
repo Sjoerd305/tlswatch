@@ -614,3 +614,33 @@ func TestFactsSentAgainWhenTheServerAsks(t *testing.T) {
 		t.Fatalf("%d facts reports, want the refused one and one again after Retry-After", n)
 	}
 }
+
+// A node does not go back to a release older than the floor built into it,
+// whatever the server says; newer and same-or-newer releases are fine.
+func TestUpdateRefusesReleaseBelowFloor(t *testing.T) {
+	old := MinRelease
+	MinRelease = "v1.1.0"
+	defer func() { MinRelease = old }()
+	f := newFakeServer(t, "v1.0.9", []byte("the old binary"))
+	downloads := 0
+	f.set(&f.download, func(w http.ResponseWriter, r *http.Request) { downloads++ })
+	c, exe := nodeAt(t, f, "v1.2.0")
+	if err := c.update(context.Background(), "v1.0.9"); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	unchanged(t, c, exe, "oldest release this node takes")
+	if downloads != 0 {
+		t.Fatal("downloaded a release below the floor")
+	}
+}
+
+func TestReleaseOlder(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"v0.1.5", "v0.1.6", true}, {"v0.1.6", "v0.1.6", false}, {"v0.2.0", "v0.1.6", false}, {"v0.1.10", "v0.1.9", false}, {"v1.0.0", "v0.9.9", false}, {"v0.9.9", "v1.0.0", true}} {
+		if got := releaseOlder(c.a, c.b); got != c.want {
+			t.Errorf("releaseOlder(%s, %s) = %v", c.a, c.b, got)
+		}
+	}
+}
