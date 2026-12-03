@@ -100,7 +100,13 @@ func parseEndpoints(text string, proto probe.Protocol) ([]endpoint, []string) {
 			errs = append(errs, fmt.Sprintf("Line %d: enter a host, or host:port", n))
 			continue
 		}
-		key := net.JoinHostPort(host, strconv.Itoa(port))
+		// One endpoint may be several targets under different names; the
+		// name defaults to the host.
+		named := name
+		if named == "" {
+			named = host
+		}
+		key := net.JoinHostPort(host, strconv.Itoa(port)) + " " + strings.ToLower(named)
 		if first, ok := seen[key]; ok {
 			errs = append(errs, fmt.Sprintf("Line %d: repeats line %d", n, first))
 			continue

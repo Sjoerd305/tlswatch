@@ -30,8 +30,9 @@ import (
 // ErrNotFound is returned for unknown IDs.
 var ErrNotFound = errors.New("not found")
 
-// ErrTargetExists is returned when a target with the same endpoint exists.
-var ErrTargetExists = usererr.New("A target with this host, port, protocol and server name already exists")
+// ErrTargetExists is returned when a target with the same endpoint and
+// name exists. One endpoint may be several targets with different names.
+var ErrTargetExists = usererr.New("A target with this name already exists for this host, port, protocol and server name; give it another name")
 
 // ErrStale is returned by Apply when the target was disabled, or its
 // endpoint or trust changed, while it was being probed; the result is

@@ -60,6 +60,48 @@ func TestRenderEscapesHTML(t *testing.T) {
 	}
 }
 
+// A finding on a target names the target in the digest, so targets sharing
+// an endpoint are told apart; a finding without one shows the endpoint.
+func TestDigestFindingNamesTarget(t *testing.T) {
+	d := RenderDigest(DigestData{Date: "Monday", Findings: []DigestFinding{
+		{Severity: "critical", HostPort: "api.example.nl:443", Kind: "Chain untrusted", Name: "API (test)"},
+		{Severity: "warning", HostPort: "dc1", Kind: "Node offline"},
+	}}, "critical")
+	for _, want := range []string{"[critical] API (test) (api.example.nl:443) Chain untrusted", "[warning] dc1 Node offline"} {
+		if !strings.Contains(d.Body, want) {
+			t.Errorf("plain digest lacks %q:\n%s", want, d.Body)
+		}
+	}
+	if !strings.Contains(d.HTML, "API (test)") {
+		t.Error("HTML digest lacks the target name")
+	}
+}
+
+// An alert's subject names the target when its name is not its host, so two
+// targets on one endpoint get different subjects; a target named after its
+// host, and node, domain and discovery alerts, keep the endpoint alone.
+func TestAlertSubjectNamesTarget(t *testing.T) {
+	base := AlertData{Event: EventOpen, Severity: "critical", Kind: "chain_untrusted", KindLabel: "Chain untrusted", HostPort: "api.example.nl:443"}
+	for _, c := range []struct {
+		mut  func(*AlertData)
+		want string
+	}{
+		{func(a *AlertData) { a.TargetName = "API (prod)" }, "[critical] API (prod) (api.example.nl:443) "},
+		{func(a *AlertData) { a.TargetName = "API (test)" }, "[critical] API (test) (api.example.nl:443) "},
+		{func(a *AlertData) { a.TargetName = "API.example.nl." }, "[critical] api.example.nl:443 "},
+		{func(a *AlertData) { a.TargetName = "API (test)"; a.Event = EventRecover }, "[resolved] API (test) (api.example.nl:443) chain untrusted resolved"},
+		{func(a *AlertData) { a.TargetName, a.HostPort = "Web", "[2001:db8::1]:443" }, "[critical] Web ([2001:db8::1]:443) "},
+		{func(a *AlertData) { a.TargetName, a.HostPort = "2001:db8::1", "[2001:db8::1]:443" }, "[critical] [2001:db8::1]:443 "},
+		{func(a *AlertData) { a.Node, a.TargetName, a.HostPort = true, "dc1", "dc1.example.nl" }, "[critical] dc1.example.nl "},
+	} {
+		a := base
+		c.mut(&a)
+		if m := Render(a); !strings.HasPrefix(m.Subject, c.want) {
+			t.Errorf("subject %q, want it to start with %q", m.Subject, c.want)
+		}
+	}
+}
+
 // A link that is not http(s) never becomes a clickable javascript: URL.
 func TestRenderLinkIsSafe(t *testing.T) {
 	a := hostile()
@@ -160,7 +202,7 @@ func TestDiscordHostileAndLong(t *testing.T) {
 	if n := utf8.RuneCountInString(p.Content); n > maxDiscordChars || !utf8.ValidString(p.Content) {
 		t.Fatalf("content of %d runes, valid %v", n, utf8.ValidString(p.Content))
 	}
-	if !strings.HasPrefix(p.Content, "[critical] portal.example.nl:443 expires in 6 days") {
+	if !strings.HasPrefix(p.Content, "[critical] ") || !strings.Contains(p.Content, "(portal.example.nl:443) expires in 6 days") {
 		t.Fatalf("subject not first: %.80s", p.Content)
 	}
 }

@@ -519,9 +519,11 @@ func TestUnknownBundleIsAFormError(t *testing.T) {
 	}
 }
 
-// Duplicate opens Add target filled with another target's settings, without
-// its host, name or a server name that only followed the host; saving makes a
-// new target and leaves the original alone. An unknown source is a 404.
+// Duplicate opens Add target filled with another target's settings and host,
+// without its name or a server name that only followed the host; saving makes
+// a new target and leaves the original alone. Saved on the same endpoint it
+// needs another name, which the name field asks for. An unknown source is a
+// 404.
 func TestTargetDuplicate(t *testing.T) {
 	hs := newHarness(t)
 	ctx := context.Background()
@@ -537,24 +539,36 @@ func TestTargetDuplicate(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("duplicate form: %d", rec.Code)
 	}
-	for _, want := range []string{"A copy of the settings of Portal", `value="8443"`, `value="21"`, "customer-a, web", "Owned by team A", `action="/targets/new"`} {
+	for _, want := range []string{"A copy of the settings of Portal", `value="portal.example.nl"`, `value="8443"`, `value="21"`, "customer-a, web", "Owned by team A", `action="/targets/new"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("duplicate form lacks %q", want)
 		}
 	}
-	for _, unwanted := range []string{`value="portal.example.nl"`, `value="Portal"`} {
+	for _, unwanted := range []string{`value="Portal"`} {
 		if strings.Contains(page, unwanted) {
 			t.Errorf("duplicate form carries %s over", unwanted)
 		}
 	}
-	f := url.Values{"host": {"shop.example.nl"}, "port": {"8443"}, "protocol": {"tls"}, "trust_mode": {"system"}, "warn_days": {"21"},
+	f := url.Values{"host": {"portal.example.nl"}, "port": {"8443"}, "protocol": {"tls"}, "trust_mode": {"system"}, "warn_days": {"21"},
 		"all_channels": {"1"}, "tags": {"customer-a, web"}, "action": {"save"}}
 	before := hs.count("SELECT COUNT(*) FROM targets")
+	// The same endpoint under the same name, in another case, is refused
+	// on the name field.
+	f.Set("name", "PORTAL")
+	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "give it another name") {
+		t.Fatalf("same endpoint and name: %d", rec.Code)
+	}
+	f.Set("name", "Portal (test)")
+	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save duplicate on the same endpoint: %d %s", rec.Code, rec.Body.String())
+	}
+	f.Set("host", "shop.example.nl")
+	f.Del("name")
 	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusSeeOther {
 		t.Fatalf("save duplicate: %d %s", rec.Code, rec.Body.String())
 	}
-	if n := hs.count("SELECT COUNT(*) FROM targets"); n != before+1 {
-		t.Errorf("targets = %d, want %d", n, before+1)
+	if n := hs.count("SELECT COUNT(*) FROM targets"); n != before+2 {
+		t.Errorf("targets = %d, want %d", n, before+2)
 	}
 	if orig, err := hs.srv.Core.Target(ctx, src); err != nil || orig.Host != "portal.example.nl" || orig.Name != "Portal" {
 		t.Errorf("original changed: %+v %v", orig, err)
@@ -571,7 +585,7 @@ func TestTargetDuplicate(t *testing.T) {
 // behind the same name is the usual reason to duplicate such a target.
 func TestDuplicateTargetServerName(t *testing.T) {
 	ip := duplicateTarget(core.Target{Host: "10.0.0.5", ServerName: "portal.example.nl"})
-	if ip.ServerName != "portal.example.nl" || ip.Host != "" {
+	if ip.ServerName != "portal.example.nl" || ip.Host != "10.0.0.5" {
 		t.Errorf("explicit SNI: %+v", ip)
 	}
 	def := duplicateTarget(core.Target{Host: "Portal.example.nl.", ServerName: "portal.example.nl"})

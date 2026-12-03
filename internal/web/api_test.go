@@ -273,6 +273,14 @@ func TestAPITargets(t *testing.T) {
 	if rec := hs.api(tok, "POST", "/api/v2/targets", `{"host":"portal.example.nl"}`); rec.Code != http.StatusConflict || errCode(t, rec) != "conflict" {
 		t.Fatalf("duplicate: %d %s", rec.Code, rec.Body.String())
 	}
+	// The same endpoint under another name is a second target.
+	rec = hs.api(tok, "POST", "/api/v2/targets", `{"host":"portal.example.nl","name":"Portal (test)"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("same endpoint, other name: %d %s", rec.Code, rec.Body.String())
+	}
+	if del := hs.api(tok, "DELETE", rec.Header().Get("Location"), ""); del.Code != http.StatusNoContent {
+		t.Fatalf("delete the second target: %d %s", del.Code, del.Body.String())
+	}
 	rec = hs.api(tok, "POST", "/api/v2/targets", `{"host":"x.example.nl","port":70000,"interval_s":5}`)
 	if e := decodeJSON[apiErrorBody](t, rec).Error; rec.Code != http.StatusBadRequest || e.Code != "invalid" || e.Fields["port"] == "" || e.Fields["interval_s"] == "" {
 		t.Fatalf("invalid: %d %s", rec.Code, rec.Body.String())

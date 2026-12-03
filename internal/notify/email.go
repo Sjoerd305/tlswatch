@@ -185,7 +185,7 @@ var emailTemplates = template.Must(template.New("email").Funcs(emailFuncs).Parse
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
 {{- range .Findings}}
 <tr><td class="cell" style="{{st "cell"}}width:1%;white-space:nowrap;"><span class="s-{{.Severity}} b-{{.Severity}}" style="{{pill .Severity}}">{{short .Severity}}</span></td>
-<td class="cell" style="{{st "cell"}}"><span style="{{st "mono"}}">{{.HostPort}}</span> {{.Kind}}<br><span class="muted" style="{{st "muted"}}">{{.Details}}{{if .AckBy}} · acknowledged by {{.AckBy}}{{end}}</span></td></tr>
+<td class="cell" style="{{st "cell"}}">{{if .Name}}{{.Name}} <span class="muted" style="{{st "muted"}}{{st "mono"}}">{{.HostPort}}</span>{{else}}<span style="{{st "mono"}}">{{.HostPort}}</span>{{end}} {{.Kind}}<br><span class="muted" style="{{st "muted"}}">{{.Details}}{{if .AckBy}} · acknowledged by {{.AckBy}}{{end}}</span></td></tr>
 {{- end}}
 </table>
 {{- else}}<div class="muted" style="{{st "muted"}}">None.</div>{{end}}
