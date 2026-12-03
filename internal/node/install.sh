@@ -1,8 +1,7 @@
 #!/bin/sh
 # Installs a tlswatch probe node. Served by @SERVER@ for one install token,
 # which is valid for an hour and spent by this script. It changes nothing
-# outside /var/lib/tlswatch-node, /usr/local/bin/tlswatch,
-# /etc/tlswatch-node.env, /etc/systemd/system/tlswatch-node.service and
+# outside /var/lib/tlswatch-node, /etc/tlswatch-node.env, /etc/systemd/system/tlswatch-node.service and
 # the system user tlswatch-node. To read it before running it:
 #   curl -fsSL @SERVER@/agent/v1/install/<token> | less
 set -eu
@@ -86,12 +85,18 @@ if systemctl is-active --quiet tlswatch-node.service 2>/dev/null; then
 	systemctl stop tlswatch-node.service
 	echo "stopped the running node"
 fi
-mkdir -p "$ROOT$DATA/bin" "$ROOT/usr/local/bin" "$ROOT/etc/systemd/system"
+mkdir -p "$ROOT$DATA/bin" "$ROOT/etc/systemd/system"
 chmod 0700 "$ROOT$DATA"
 # The binary belongs to the node's user, so the node can update itself.
 install -m 0755 "$TMP/tlswatch" "$ROOT$DATA/bin/tlswatch"
 rm -f "$ROOT$DATA/bin/tlswatch.prev" "$ROOT$DATA/update.json" "$ROOT$DATA/update-failed.json"
-ln -sf "$DATA/bin/tlswatch" "$ROOT/usr/local/bin/tlswatch"
+# No link from the PATH: the binary belongs to the node's user, so root
+# must never run it. An earlier install's link goes.
+if [ -L "$ROOT/usr/local/bin/tlswatch" ]; then
+	case "$(readlink "$ROOT/usr/local/bin/tlswatch")" in
+	"$DATA"/*) rm -f "$ROOT/usr/local/bin/tlswatch" ;;
+	esac
+fi
 umask 022
 cat >"$ROOT$ENVFILE" <<EOF
 # tlswatch node, written by the install script from $SERVER
@@ -107,7 +112,7 @@ TLSWATCH_NODE_DATA=$DATA
 # release key. TLSWATCH_NODE_NO_UPDATE=true keeps it on this binary;
 # TLSWATCH_NODE_ALLOW_UNSIGNED_UPDATE=true also follows development builds.
 EOF
-echo "$DATA/bin/tlswatch, linked from /usr/local/bin/tlswatch; settings in $ENVFILE"
+echo "$DATA/bin/tlswatch; settings in $ENVFILE"
 
 step "Enrolling with $SERVER"
 # The token goes in the environment, not on the command line, where any

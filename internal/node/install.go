@@ -54,10 +54,11 @@ func UninstallScript(server string) string {
 	return strings.NewReplacer("@SERVER_Q@", shellQuote(server), "@SERVER@", server).Replace(uninstallScript)
 }
 
-// UninstallCommands are the ways to remove a node from its machine: the
-// binary's own subcommand, and the script served by the server.
-func UninstallCommands(server string) (binary, script string) {
-	return "sudo tlswatch node uninstall", fmt.Sprintf("curl -fsSL %s | sudo sh", shellArg(server+Prefix+"/uninstall"))
+// UninstallCommand removes a node from its machine with the script the
+// server serves. It runs as root, so it is not the node's own binary: that
+// belongs to the node's user, and a compromised node could have changed it.
+func UninstallCommand(server string) string {
+	return fmt.Sprintf("curl -fsSL %s | sudo sh", shellArg(server+Prefix+"/uninstall"))
 }
 
 // Commands are the ways to install a node, as the Add node screen shows them.

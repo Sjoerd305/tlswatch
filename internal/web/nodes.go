@@ -155,7 +155,6 @@ type nodeData struct {
 	Version         string
 	Own             string
 	Platforms       []string
-	Uninstall       string // the binary's own uninstall command
 	UninstallScript string // the served script, for a node whose binary is gone
 	Release         bool
 }
@@ -185,7 +184,7 @@ func (s *Server) nodePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderNode(w http.ResponseWriter, r *http.Request, status int, n core.Node, d nodeData) {
 	ctx := r.Context()
 	d.Row, d.Version, d.Own, d.Release = s.nodeRow(n), s.Version, node.OwnPlatform(), node.IsRelease(s.Version)
-	d.Uninstall, d.UninstallScript = node.UninstallCommands(s.baseURL(r))
+	d.UninstallScript = node.UninstallCommand(s.baseURL(r))
 	for _, p := range node.Platforms {
 		if s.Nodes.ServesPlatform(p) {
 			d.Platforms = append(d.Platforms, p)
@@ -379,7 +378,7 @@ func (s *Server) nodeDelete(w http.ResponseWriter, r *http.Request) {
 	s.Core.Audit(r.Context(), user(r).Email, "node.delete", fmt.Sprintf("node %d %s", n.ID, n.Label()), detail)
 	s.Nodes.Refresh(r.Context(), n.ID)
 	s.Sched.Reload()
-	_, script := node.UninstallCommands(s.baseURL(r))
+	script := node.UninstallCommand(s.baseURL(r))
 	msg := "Node " + n.Label() + " deleted. To remove it from the machine, run there: " + script
 	if move && n.Targets > 0 {
 		msg = fmt.Sprintf("Node %s deleted; its %d %s are probed from this server now. To remove it from the machine, run there: %s",

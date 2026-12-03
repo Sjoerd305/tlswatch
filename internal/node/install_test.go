@@ -60,6 +60,13 @@ echo "Enrolled with $4"`)
 		return strings.Replace(InstallScript(e.srv.URL, tok), `URL="$SERVER/agent/v1/download/$OS/$ARCH?token=$TOKEN"`,
 			`URL="$SERVER/agent/v1/download/`+OwnPlatform()+`?token=$TOKEN"`, 1)
 	}
+	// The link an older install made from the PATH goes.
+	if err := os.MkdirAll(filepath.Join(root, "/usr/local/bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/var/lib/tlswatch-node/bin/tlswatch", filepath.Join(root, "/usr/local/bin/tlswatch")); err != nil {
+		t.Fatal(err)
+	}
 	script := installer(tok)
 	cmd := exec.Command("sh", "-s")
 	cmd.Stdin, cmd.Env = strings.NewReader(script), env
@@ -93,8 +100,9 @@ echo "Enrolled with $4"`)
 			t.Errorf("unit lacks %s:\n%s", want, unit)
 		}
 	}
-	if dst, err := os.Readlink(filepath.Join(root, "/usr/local/bin/tlswatch")); err != nil || dst != "/var/lib/tlswatch-node/bin/tlswatch" {
-		t.Errorf("link: %q %v", dst, err)
+	// No link from root's PATH to a binary the node's user owns.
+	if _, err := os.Lstat(filepath.Join(root, "/usr/local/bin/tlswatch")); err == nil {
+		t.Error("/usr/local/bin/tlswatch was linked")
 	}
 	if fi, err := os.Stat(filepath.Join(root, "/var/lib/tlswatch-node")); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Errorf("data directory mode: %v %v", fi, err)
@@ -177,7 +185,7 @@ func TestScriptsQuoteTheServer(t *testing.T) {
 		}
 	}
 	c := InstallCommands(evil, "tok123", "v1.0.0")
-	_, un := UninstallCommands(evil)
+	un := UninstallCommand(evil)
 	for _, line := range append(strings.Split(c.Manual, "\n"), c.Script, c.Docker, un) {
 		cmd := exec.Command("sh", "-n", "-c", line)
 		if out, err := cmd.CombinedOutput(); err != nil {

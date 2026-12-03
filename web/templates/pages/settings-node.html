@@ -123,8 +123,6 @@
     {{template "node-limits" (frag $p $n)}}
     <section class="card form">
       <h3 class="h3">Remove from the machine</h3>
-      {{template "cmd" $d.Uninstall}}
-      <span class="help">Or, when the binary is gone or broken:</span>
       {{template "cmd" $d.UninstallScript}}
       <span class="help">Stops the service and removes the files, the credential and the system user. Delete the node here as well.</span>
     </section>

@@ -2,8 +2,8 @@
 # Removes a tlswatch probe node installed by the install script. Served by
 # @SERVER@; it needs no token and works when the node's binary is missing
 # or broken. It removes /etc/systemd/system/tlswatch-node.service,
-# /etc/tlswatch-node.env, /usr/local/bin/tlswatch (only when it points into
-# /var/lib/tlswatch-node), /var/lib/tlswatch-node with the credential, and
+# /etc/tlswatch-node.env, the /usr/local/bin/tlswatch link an older install
+# made (only when it points into /var/lib/tlswatch-node), /var/lib/tlswatch-node with the credential, and
 # the system user tlswatch-node; nothing else. To read it first:
 #   curl -fsSL @SERVER@/agent/v1/uninstall | less
 set -eu
