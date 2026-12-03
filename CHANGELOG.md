@@ -4,6 +4,7 @@ Newest first, one line per change.
 
 ## Unreleased
 
+- Security: sign-ins are in the audit log, not only in the server log: every sign-in with its method and address (`user.signin`), a refused password or code and a lockout of an existing account with the address (`user.signin.failed`), and a single sign-on refused after the provider answered (`user.signin.refused`). Attempts for an e-mail address without an account stay in the server log only, so nobody can fill the audit log, which is kept for a year.
 - Security: a restore refuses a database with a trigger or view tlswatch does not create itself, so a doctored "backup" cannot leave SQL behind that runs with every later write.
 - Security: `create-admin -out` and the `backup` command create their file new and owner-only before writing; an existing file or a symbolic link is refused (for `create-admin`, before the admin is created, so the command can be run again with another path).
 - Security: a CAA answer must repeat the question asked (name, type and class), not just its 16-bit ID, and metric label values are escaped exactly as the Prometheus format defines (`\\`, `\"`, `\n`) instead of with Go's quoting.

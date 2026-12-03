@@ -100,6 +100,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Log.Info("sign-in failed", "ip", info(r).ip)
+		s.auditFailedSignIn(r, email, err)
 		s.renderStatus(w, r, http.StatusUnauthorized, "login", &Page{Title: "Sign in", Data: d})
 		return
 	}
@@ -158,6 +159,9 @@ func (s *Server) loginCode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Log.Info("sign-in code failed", "ip", info(r).ip)
+		if u, uerr := s.Auth.UserByID(r.Context(), st.UserID); uerr == nil {
+			s.auditFailedSignIn(r, u.Email, err)
+		}
 		s.renderStatus(w, r, http.StatusUnauthorized, "login-code", &Page{Title: "Sign in", Data: d})
 		return
 	}
@@ -181,7 +185,27 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u auth.Use
 		setCookie(w, info(r).https, themeCookie, u.Theme, "/", 365*86400)
 	}
 	s.Log.Info("signed in", "user", u.Email, "method", u.Method)
+	s.Core.Audit(r.Context(), u.Email, "user.signin", "user "+u.Email, fmt.Sprintf("method=%s ip=%s", u.Method, info(r).ip))
 	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
+}
+
+// auditFailedSignIn records a refused password or code for an account that
+// exists, with the address it came from, so a lockout and what led to it
+// can be traced in the audit log. Attempts for an address without an
+// account are only logged: anyone can make those, and the audit log is
+// kept for a year.
+func (s *Server) auditFailedSignIn(r *http.Request, email string, err error) {
+	u, uerr := s.Auth.UserByEmail(r.Context(), email)
+	if uerr != nil {
+		return
+	}
+	why := "wrong password or code"
+	if errors.Is(err, auth.ErrLocked) {
+		why = "locked after too many failed attempts"
+	} else if errors.Is(err, auth.ErrInvalidCode) {
+		why = "wrong code"
+	}
+	s.Core.Audit(r.Context(), u.Email, "user.signin.failed", "user "+u.Email, fmt.Sprintf("%s; ip=%s", why, info(r).ip))
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +269,15 @@ func (s *Server) ssoCallback(provider string) http.HandlerFunc {
 		}
 		if err != nil {
 			s.Log.Warn("single sign-on refused", "provider", provider, "err", safeLogError(r, err), "ip", info(r).ip)
+			// A forged or expired state is noise anyone can make; a refusal
+			// after the provider answered is worth tracing.
+			if !errors.Is(err, auth.ErrTokenInvalid) {
+				msg := err.Error()
+				if len(msg) > 200 {
+					msg = strings.ToValidUTF8(msg[:200], "")
+				}
+				s.Core.Audit(r.Context(), "", "user.signin.refused", "provider "+provider, fmt.Sprintf("%s; ip=%s", msg, info(r).ip))
+			}
 			http.Redirect(w, r, "/login?error="+provider, http.StatusSeeOther)
 			return
 		}

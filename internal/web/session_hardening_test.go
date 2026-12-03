@@ -102,3 +102,35 @@ func TestTOTPDueWhenSettingsFail(t *testing.T) {
 		t.Fatal("not due while the settings cannot be read")
 	}
 }
+
+// Sign-ins, refused passwords and lockouts of existing accounts are in the
+// audit log with the address; attempts for unknown addresses are not.
+func TestSignInEventsAudited(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	id := hs.userID(authz.Viewer)
+	u, _ := hs.srv.Auth.UserByID(ctx, id)
+	pw := "correct horse battery staple 42"
+	if err := hs.srv.Auth.SetPassword(ctx, id, pw); err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Cookie{Name: csrfCookie, Value: "csrf-token-1234567890ab"}
+	post := func(email, password string) int {
+		return hs.signedOut("POST", "/login", url.Values{"csrf": {c.Value}, "email": {email}, "password": {password}}, c).Code
+	}
+	count := func(action string) int {
+		return hs.count(fmt.Sprintf("SELECT COUNT(*) FROM audit WHERE action = '%s' AND user_email = '%s' AND details LIKE '%%ip=%%'", action, u.Email))
+	}
+	if code := post("nobody@example.test", "whatever password 1"); code != http.StatusUnauthorized {
+		t.Fatalf("unknown: %d", code)
+	}
+	if n := hs.count("SELECT COUNT(*) FROM audit WHERE action = 'user.signin.failed'"); n != 0 {
+		t.Fatalf("%d audit rows for an unknown address", n)
+	}
+	if code := post(u.Email, "not the password at all"); code != http.StatusUnauthorized || count("user.signin.failed") != 1 {
+		t.Fatalf("wrong password: %d, %d rows", code, count("user.signin.failed"))
+	}
+	if code := post(u.Email, pw); code != http.StatusSeeOther || count("user.signin") != 1 {
+		t.Fatalf("sign-in: %d, %d rows", code, count("user.signin"))
+	}
+}
