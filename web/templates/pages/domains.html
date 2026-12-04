@@ -19,7 +19,7 @@
 </form>
 <div class="card clip">
   <table class="tbl cards compact" id="domains">
-    <thead><tr><th>Status</th><th>Domain</th><th class="num">Issued, 30 days</th><th class="num">Open findings</th><th class="hide-890">Tags</th><th class="hide-1140">Last poll</th><th><span class="sr-only">Actions</span></th></tr></thead>
+    <thead><tr><th>Status</th><th>Domain</th><th class="num">Issued, 30 days</th><th class="num">Open findings</th><th class="num">Without a target</th><th class="hide-890">Tags</th><th class="hide-1140">Last poll</th><th><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>
     {{- range $d.Domains}}{{$dm := .D}}
       <tr id="domain-{{$dm.ID}}" data-search="{{.Search}}" data-status="{{.StatusToken}}" data-tag="{{join $dm.Tags " "}}"{{if not $dm.Enabled}} class="muted"{{end}}{{if .Hidden}} hidden{{end}}>
@@ -27,6 +27,7 @@
         <td data-label="Domain" class="m-lead"><a href="/domains/{{$dm.ID}}" class="ink strong mono" data-row-link>{{$dm.Name}}</a>{{if $dm.Subdomains}} <span class="tag">+ subdomains</span>{{end}}</td>
         <td data-label="Issued" class="num mono m-end">{{$dm.Recent}}</td>
         <td data-label="Open findings" class="num mono{{if or $dm.Unexpected $dm.CAAOpen}} warn-t{{end}}">{{if $dm.OpenFindings}}{{$dm.OpenFindings}}{{else}}—{{end}}</td>
+        <td data-label="Without a target" class="num mono">{{if .Untargeted}}<a href="/domains/{{$dm.ID}}#untargeted" class="ink">{{.Untargeted}}</a>{{else}}—{{end}}</td>
         <td data-label="Tags" class="hide-890">{{if $dm.Tags}}<span class="tags line">{{range $dm.Tags}}<a class="tag" href="/domains?tag={{.}}" data-chip-for="#domains" data-chip-key="tag" data-chip-value="{{.}}">{{.}}</a>{{end}}</span>{{end}}</td>
         <td data-label="Last poll" class="mono muted hide-1140">{{if $dm.PolledOK}}{{when $p.Loc $p.Now $dm.PolledOK}}{{else if $dm.PollError}}<span class="crit-t" title="{{$dm.PollError}}">failed</span>{{else}}—{{end}}</td>
         <td data-label="" class="m-end">{{if $edit}}{{if $dm.Enabled}}<form method="post" action="/domains/{{$dm.ID}}/poll">{{template "csrf" $p.CSRF}}<button type="submit" class="btn btn-xs">Poll</button></form>{{else}}<form method="post" action="/domains/{{$dm.ID}}/enable">{{template "csrf" $p.CSRF}}<input type="hidden" name="next" value="/domains"><button type="submit" class="btn btn-xs">Enable</button></form>{{end}}{{end}}</td>

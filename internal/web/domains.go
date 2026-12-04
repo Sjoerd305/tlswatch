@@ -31,9 +31,10 @@ type domainsData struct {
 }
 
 type domainRow struct {
-	D      core.Domain
-	Now    time.Time
-	Hidden bool
+	D          core.Domain
+	Now        time.Time
+	Hidden     bool
+	Untargeted int // names in unexpired certificates that no enabled target covers
 }
 
 // Search is the text the live filter matches.
@@ -93,9 +94,14 @@ func (s *Server) domains(w http.ResponseWriter, r *http.Request) {
 	for i := range d.Tags {
 		d.Tags[i].Href = chipHref(r, "tag", d.Tags[i].Value)
 	}
+	untargeted, err := s.Core.UntargetedCounts(r.Context(), ds)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	now := s.now()
 	for _, dm := range ds {
-		row := domainRow{D: dm, Now: now}
+		row := domainRow{D: dm, Now: now, Untargeted: untargeted[dm.ID]}
 		row.Hidden = status != "" && dm.Status() != status || tag != "" && !contains(dm.Tags, tag) || text != "" && !strings.Contains(row.Search(), text)
 		if !row.Hidden {
 			d.Shown++

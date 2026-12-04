@@ -417,6 +417,20 @@ func TestCTUntargetedNames(t *testing.T) {
 	if strings.Join(got, ",") != "*.dev.example.nl,api.example.nl,old.example.nl" {
 		t.Fatalf("names: %v", got)
 	}
+	// The Domains list counts the same names per watch, and nothing for a
+	// watch without issuances.
+	other := Domain{ID: d.ID + 100, Name: "example.org", Subdomains: true}
+	counted := func(want int) {
+		t.Helper()
+		c, err := e.svc.UntargetedCounts(e.ctx, []Domain{d, other})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c[d.ID] != want || c[other.ID] != 0 {
+			t.Fatalf("counts %v, want %d for the watch", c, want)
+		}
+	}
+	counted(3)
 	iss, _ := e.svc.Issuances(e.ctx, d.ID, 0)
 	for _, i := range iss {
 		if tn := i.TargetNames(d); i.Serial == "6001" && strings.Join(tn, ",") != "portal.example.nl,api.example.nl" {
@@ -438,8 +452,10 @@ func TestCTUntargetedNames(t *testing.T) {
 	if strings.Join(got, ",") != "*.dev.example.nl,admin.example.nl,api.example.nl,old.example.nl" {
 		t.Fatalf("names with an unexpected issuance: %v", got)
 	}
+	counted(4)
 	e.clock.Add(days(91))
 	if names, _ = e.svc.UntargetedNames(e.ctx, d); len(names) != 1 || names[0].Name != "old.example.nl" {
 		t.Fatalf("after the 90-day certificates expired: %+v", names)
 	}
+	counted(1)
 }

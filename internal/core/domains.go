@@ -1088,7 +1088,6 @@ type UntargetedName struct {
 // its host or server name. A wildcard is covered by a target on a name it
 // covers.
 func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedName, error) {
-	now := s.now().Unix()
 	is, err := s.Issuances(ctx, d.ID, 0)
 	if err != nil {
 		return nil, err
@@ -1097,6 +1096,40 @@ func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedNa
 	if err != nil {
 		return nil, err
 	}
+	return untargeted(d, is, ts, s.now().Unix()), nil
+}
+
+// UntargetedCounts counts, per domain watch ID, the names UntargetedNames
+// lists for it, reading the targets and issuances once for all watches.
+func (s *Service) UntargetedCounts(ctx context.Context, ds []Domain) (map[int64]int, error) {
+	out := map[int64]int{}
+	if len(ds) == 0 {
+		return out, nil
+	}
+	is, err := s.Issuances(ctx, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := s.queryTargets(ctx, "t.enabled = 1", 0)
+	if err != nil {
+		return nil, err
+	}
+	by := map[int64][]Issuance{}
+	for _, i := range is {
+		by[i.DomainID] = append(by[i.DomainID], i)
+	}
+	now := s.now().Unix()
+	for _, d := range ds {
+		if n := len(untargeted(d, by[d.ID], ts, now)); n > 0 {
+			out[d.ID] = n
+		}
+	}
+	return out, nil
+}
+
+// untargeted is UntargetedNames over issuances of d and enabled targets
+// already read.
+func untargeted(d Domain, is []Issuance, ts []Target, now int64) []UntargetedName {
 	covered := func(name string) bool {
 		for _, t := range ts {
 			if ct.Covers(name, t.Host) || t.ServerName != "" && ct.Covers(name, t.ServerName) {
@@ -1130,7 +1163,7 @@ func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedNa
 		out = append(out, u)
 	}
 	slices.SortFunc(out, func(a, b UntargetedName) int { return strings.Compare(a.Name, b.Name) })
-	return out, nil
+	return out
 }
 
 // TargetNames are the names of an issuance that can become targets: those

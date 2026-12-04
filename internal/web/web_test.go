@@ -1098,7 +1098,9 @@ func TestDomainPagesAndPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := hs.do(authz.Viewer, "GET", "/domains", nil, false).Body.String()
-	for _, want := range []string{`class="st warn">Unexpected</span>`, `example.nl`, `customer:example`} {
+	// The name without a target is counted in the list, linking to it.
+	for _, want := range []string{`class="st warn">Unexpected</span>`, `example.nl`, `customer:example`, `<th class="num">Without a target</th>`,
+		fmt.Sprintf(`<a href="/domains/%d#untargeted" class="ink">1</a>`, id)} {
 		if !strings.Contains(body, want) {
 			t.Errorf("list lacks %q", want)
 		}
