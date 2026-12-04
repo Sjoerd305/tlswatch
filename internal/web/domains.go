@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,13 +30,66 @@ type domainsData struct {
 	Shown    int
 	NoSource bool // the source is not configured (no sources need no configuration, so this is reserved)
 	Failing  int  // watches whose polls fail
+	Sort     Sort
+	Missing  []Chip // the one chip that keeps the watches with names without a target
+	Names    int    // names without a target over all watches
 }
 
 type domainRow struct {
 	D          core.Domain
 	Now        time.Time
 	Hidden     bool
-	Untargeted int // names in unexpired certificates that no enabled target covers
+	Untargeted int // names in unexpired certificates that no enabled target covers, the ignored ones aside
+}
+
+var domainSortKeys = []string{"name", "status", "issued", "findings", "names", "polled"}
+
+// domainStatusRank orders watch statuses from most to least urgent.
+func domainStatusRank(status string) int {
+	switch status {
+	case core.StatusUnreachable:
+		return 0
+	case core.StatusWarning:
+		return 1
+	case core.StatusHealthy:
+		return 2
+	case core.StatusPending:
+		return 3
+	}
+	return 4
+}
+
+func (r domainRow) sortVal(key string) sortVal {
+	switch key {
+	case "name":
+		return txt(r.D.Name)
+	case "status":
+		return num(float64(domainStatusRank(r.D.Status())))
+	case "issued":
+		return num(float64(r.D.Recent))
+	case "findings":
+		return num(float64(r.D.OpenFindings))
+	case "names":
+		return num(float64(r.Untargeted))
+	case "polled":
+		return numIf(r.D.PolledOK > 0, float64(r.D.PolledOK))
+	}
+	return sortVal{}
+}
+
+// SortAttrs are the row's data-sort-* attributes.
+func (r domainRow) SortAttrs() template.HTMLAttr { return sortAttrs(domainSortKeys, r.sortVal) }
+
+// untargetedCounts counts the names that still need a target per watch.
+func untargetedCounts(names []core.UntargetedName) (map[int64]int, int) {
+	by, total := map[int64]int{}, 0
+	for _, u := range names {
+		if !u.Ignored {
+			by[u.DomainID]++
+			total++
+		}
+	}
+	return by, total
 }
 
 // Search is the text the live filter matches.
@@ -53,7 +108,15 @@ func (s *Server) domains(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	status, tag, text := q.Get("status"), q.Get("tag"), strings.ToLower(strings.TrimSpace(q.Get("q")))
-	d := domainsData{Query: q.Get("q")}
+	missing := q.Get("names") == "1"
+	d := domainsData{Query: q.Get("q"), Sort: sortFrom(r, "name", domainSortKeys...)}
+	names, err := s.Core.Untargeted(r.Context(), ds...)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	untargeted, total := untargetedCounts(names)
+	d.Names = total
 	counts := map[string]int{}
 	tagCounts := map[string]int{}
 	var tags []string
@@ -94,20 +157,21 @@ func (s *Server) domains(w http.ResponseWriter, r *http.Request) {
 	for i := range d.Tags {
 		d.Tags[i].Href = chipHref(r, "tag", d.Tags[i].Value)
 	}
-	untargeted, err := s.Core.UntargetedCounts(r.Context(), ds)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
+	d.Missing = []Chip{{Key: "names", Value: "1", Label: "Without a target", Count: len(untargeted), On: missing, Href: chipHref(r, "names", "1")}}
+	if missing {
+		d.Missing[0].Href = chipHref(r, "names", "")
 	}
 	now := s.now()
 	for _, dm := range ds {
 		row := domainRow{D: dm, Now: now, Untargeted: untargeted[dm.ID]}
-		row.Hidden = status != "" && dm.Status() != status || tag != "" && !contains(dm.Tags, tag) || text != "" && !strings.Contains(row.Search(), text)
+		row.Hidden = status != "" && dm.Status() != status || tag != "" && !contains(dm.Tags, tag) || text != "" && !strings.Contains(row.Search(), text) ||
+			missing && row.Untargeted == 0
 		if !row.Hidden {
 			d.Shown++
 		}
 		d.Domains = append(d.Domains, row)
 	}
+	sortRows(d.Sort, d.Domains, domainRow.sortVal)
 	s.render(w, r, "domains", &Page{Title: "Domains", Nav: "domains", Data: d, Live: true})
 }
 
@@ -122,8 +186,10 @@ type domainDetail struct {
 	Channels  []string
 	Source    string
 	Interval  int
-	// Untargeted are the names of recent known issuances no target covers.
+	// Untargeted are the names of unexpired issuances no target covers;
+	// Ignored counts the ones an operator ignored, which are not listed.
 	Untargeted []core.UntargetedName
+	Ignored    int
 }
 
 func (s *Server) domainDetail(w http.ResponseWriter, r *http.Request) {
@@ -144,9 +210,17 @@ func (s *Server) domainDetail(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if d.Untargeted, err = s.Core.UntargetedNames(ctx, dm); err != nil {
+	names, err := s.Core.Untargeted(ctx, dm)
+	if err != nil {
 		s.serverError(w, r, err)
 		return
+	}
+	for _, u := range names {
+		if u.Ignored {
+			d.Ignored++
+		} else {
+			d.Untargeted = append(d.Untargeted, u)
+		}
 	}
 	counts := map[string]int{}
 	for _, i := range d.Issuances {
@@ -175,6 +249,10 @@ func (s *Server) domainDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Findings = append(open, done...)
+	if d.Alerts, err = s.Core.DomainAlerts(ctx, id, 8); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	chans, err := s.Core.Channels.List(ctx)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -490,4 +568,143 @@ func (s *Server) settingsCTTest(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Test = found
 	s.settingsPage(w, r, http.StatusOK, "settings-ct", "ct", "Settings", d)
+}
+
+// The names without a target of all watches in one list, to add as
+// targets or to ignore, and the ignored ones to restore.
+
+type namesData struct {
+	Names   []nameRow
+	Ignored []nameRow
+	Query   string
+	Tags    []Chip
+	Shown   int
+	Sort    Sort
+}
+
+type nameRow struct {
+	U      core.UntargetedName
+	Tags   []string // of the watch
+	Hidden bool
+}
+
+// Search is the text the live filter matches.
+func (r nameRow) Search() string {
+	return strings.ToLower(r.U.Name + " " + r.U.Domain + " " + r.U.Issuer + " " + strings.Join(r.Tags, " "))
+}
+
+var nameSortKeys = []string{"domain", "name", "issuer", "issued"}
+
+func (r nameRow) sortVal(key string) sortVal {
+	switch key {
+	case "domain":
+		return txt(r.U.Domain)
+	case "name":
+		return txt(r.U.Name)
+	case "issuer":
+		return txt(r.U.Issuer)
+	case "issued":
+		return num(float64(r.U.Issued))
+	}
+	return sortVal{}
+}
+
+// SortAttrs are the row's data-sort-* attributes.
+func (r nameRow) SortAttrs() template.HTMLAttr { return sortAttrs(nameSortKeys, r.sortVal) }
+
+func (s *Server) domainNames(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	ds, err := s.Core.Domains(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	names, err := s.Core.Untargeted(ctx, ds...)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	tagsOf := map[int64][]string{}
+	for _, dm := range ds {
+		tagsOf[dm.ID] = dm.Tags
+	}
+	q := r.URL.Query()
+	tag, text := q.Get("tag"), strings.ToLower(strings.TrimSpace(q.Get("q")))
+	d := namesData{Query: q.Get("q"), Sort: sortFrom(r, "domain", nameSortKeys...)}
+	tagCounts := map[string]int{}
+	var tags []string
+	for _, u := range names {
+		row := nameRow{U: u, Tags: tagsOf[u.DomainID]}
+		row.Hidden = tag != "" && !contains(row.Tags, tag) || text != "" && !strings.Contains(row.Search(), text)
+		if u.Ignored {
+			if !row.Hidden {
+				d.Ignored = append(d.Ignored, row)
+			}
+			continue
+		}
+		for _, t := range row.Tags {
+			if tagCounts[t] == 0 {
+				tags = append(tags, t)
+			}
+			tagCounts[t]++
+		}
+		if !row.Hidden {
+			d.Shown++
+		}
+		d.Names = append(d.Names, row)
+	}
+	slices.Sort(tags)
+	for _, t := range tags {
+		d.Tags = append(d.Tags, Chip{Key: "tag", Value: t, Label: t, Count: tagCounts[t], On: tag == t})
+	}
+	if tag != "" {
+		d.Tags = append([]Chip{{Key: "tag", Value: "", Label: "Any tag", Bare: true}}, d.Tags...)
+	}
+	for i := range d.Tags {
+		d.Tags[i].Href = chipHref(r, "tag", d.Tags[i].Value)
+	}
+	sortRows(d.Sort, d.Names, nameRow.sortVal)
+	s.render(w, r, "domain-names", &Page{Title: "Names without a target", Nav: "domains", Data: d})
+}
+
+// namesIgnore ignores the posted names: they need no target.
+func (s *Server) namesIgnore(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	u := user(r)
+	done, err := s.Core.IgnoreNames(r.Context(), r.PostForm["hosts"], u.DisplayName())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.namesDone(w, r, done, "name.ignore", "ignored")
+}
+
+// namesRestore makes the posted ignored names count again.
+func (s *Server) namesRestore(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	done, err := s.Core.RestoreNames(r.Context(), r.PostForm["hosts"])
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.namesDone(w, r, done, "name.restore", "restored")
+}
+
+// namesDone audits an ignore or restore and returns to the page it came
+// from.
+func (s *Server) namesDone(w http.ResponseWriter, r *http.Request, done []string, action, verb string) {
+	dest := safeNext(r.PostFormValue("next"))
+	if dest == "/" {
+		dest = "/domains/names"
+	}
+	if len(done) == 0 {
+		s.back(w, r, dest, "No name was "+verb+".", "info")
+		return
+	}
+	object := done[0]
+	if len(done) > 1 {
+		object = fmt.Sprintf("%d names", len(done))
+	}
+	s.Core.Audit(r.Context(), user(r).Email, action, object, strings.Join(done, ","))
+	s.back(w, r, dest, fmt.Sprintf("%d %s %s.", len(done), plural(len(done), "name", "names"), verb), "ok")
 }

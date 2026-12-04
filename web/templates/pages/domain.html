@@ -24,6 +24,36 @@
 {{- end}}
 <div class="grid-main-side w360">
   <div class="stack">
+    {{- if or $d.Untargeted $d.Ignored}}
+    <section class="card clip">
+      <div class="sec"><h2>Names without a target</h2><span class="meta">in unexpired certificates{{if $d.Ignored}} · <a href="/domains/names?q={{$dm.Name}}#ignored">{{$d.Ignored}} ignored</a>{{end}}</span></div>
+      {{- if $d.Untargeted}}
+      {{- if $edit}}
+      <form id="ignore-name" method="post" action="/domains/names/ignore">{{template "csrf" $p.CSRF}}<input type="hidden" name="next" value="/domains/{{$dm.ID}}"></form>
+      <form id="bulk-names" class="bulkbar" method="post" action="/targets/bulk-add" aria-label="Selected names">
+        {{template "csrf" $p.CSRF}}<input type="hidden" name="prefill" value="1"><input type="hidden" name="next" value="/domains/{{$dm.ID}}">
+        <span class="strong" data-bulk-count aria-live="polite">Selected names</span>
+        <button type="submit" class="btn btn-primary">Add as targets…</button>
+        <button type="submit" class="btn" formaction="/domains/names/ignore">Ignore</button>
+      </form>
+      {{- end}}
+      <table class="tbl cards compact" id="untargeted" data-bulk-name="hosts">
+        <thead><tr>{{if $edit}}<th class="chk"><input type="checkbox" data-select-all="#untargeted" aria-label="Select all names"></th>{{end}}<th>Name</th><th>Issuer</th><th>Last issued</th>{{if $edit}}<th><span class="sr-only">Actions</span></th>{{end}}</tr></thead>
+        <tbody>
+        {{- range $d.Untargeted}}
+          <tr>
+            {{- if $edit}}<td class="chk m-lead" data-label="">{{if not .Wildcard}}<label class="rowcheck"><input type="checkbox" form="bulk-names" name="hosts" value="{{.Name}}" aria-label="Select {{.Name}}"></label>{{end}}</td>{{end}}
+            <td data-label="Name" class="mono m-lead">{{.Name}}{{if .Wildcard}} <span class="tag" title="A wildcard is not a host; add the names under it">wildcard</span>{{end}}</td>
+            <td data-label="Issuer">{{.Issuer}}</td>
+            <td data-label="Last issued" class="mono">{{date $p.Loc .Issued}}</td>
+            {{- if $edit}}<td data-label="" class="m-end"><button type="submit" form="ignore-name" name="hosts" value="{{.Name}}" class="btn btn-xs">Ignore</button></td>{{end}}
+          </tr>
+        {{- end}}
+        </tbody>
+      </table>
+      {{- end}}
+    </section>
+    {{- end}}
     <section class="card clip">
       <div class="sec"><h2>Issuances</h2><span class="meta">newest first · {{$d.Source}}</span></div>
       {{- if $d.Issuances}}
@@ -48,28 +78,6 @@
       <div class="empty"><span class="h3">No issuances recorded</span><span>{{if $dm.PolledOK}}The logs hold no unexpired certificate for this domain.{{else}}They appear after the first poll.{{end}}</span></div>
       {{- end}}
     </section>
-    {{- if $d.Untargeted}}
-    <section class="card clip">
-      <div class="sec"><h2>Names without a target</h2><span class="meta">in unexpired certificates</span></div>
-      <form method="post" action="/targets/bulk-add">
-        {{template "csrf" $p.CSRF}}<input type="hidden" name="prefill" value="1">
-        <table class="tbl cards compact" id="untargeted">
-          <thead><tr>{{if $edit}}<th class="chk"><span class="sr-only">Select</span></th>{{end}}<th>Name</th><th>Issuer</th><th>Last issued</th></tr></thead>
-          <tbody>
-          {{- range $d.Untargeted}}
-            <tr>
-              {{- if $edit}}<td class="chk m-lead" data-label="">{{if not .Wildcard}}<label class="rowcheck"><input type="checkbox" name="hosts" value="{{.Name}}" aria-label="Select {{.Name}}"></label>{{end}}</td>{{end}}
-              <td data-label="Name" class="mono m-lead">{{.Name}}{{if .Wildcard}} <span class="tag" title="A wildcard is not a host; add the names under it">wildcard</span>{{end}}</td>
-              <td data-label="Issuer">{{.Issuer}}</td>
-              <td data-label="Last issued" class="mono">{{date $p.Loc .Issued}}</td>
-            </tr>
-          {{- end}}
-          </tbody>
-        </table>
-        {{- if $edit}}<div class="form-foot pad-x"><button type="submit" class="btn">Add selected…</button><span class="help">Opens Add many with these names.</span></div>{{end}}
-      </form>
-    </section>
-    {{- end}}
     {{- if $d.Findings}}
     <section class="card clip">
       <div class="sec"><h2>Findings on this domain</h2><span class="meta">open first, then the last 8 resolved</span></div>
@@ -78,6 +86,18 @@
         <span><a href="/findings?sel={{.ID}}" class="plain">{{.Kind.Label}}</a> · {{.Details}}{{if .AckBy}} · {{.AckBy}}{{end}}</span>
         <span class="t">{{when $p.Loc $p.Now (or .ResolvedAt .OpenedAt)}}</span></div>
       {{- end}}
+    </section>
+    {{- end}}
+    {{- if $d.Alerts}}
+    <section class="card clip">
+      <div class="sec"><h2>Alerts sent</h2></div>
+      <table class="tbl">
+        <tbody>
+        {{- range $d.Alerts}}
+          <tr><td class="mono muted">{{whenTime $p.Loc $p.Now .CreatedAt}}</td><td class="wrap">{{template "event-label" .Event}} · {{.Channel}}</td><td><span class="st sm {{if eq .State "sent"}}ok{{else if eq .State "failed"}}crit{{else}}off{{end}}">{{if eq .State "pending"}}queued{{else}}{{.State}}{{end}}</span></td></tr>
+        {{- end}}
+        </tbody>
+      </table>
     </section>
     {{- end}}
   </div>

@@ -1,0 +1,71 @@
+{{define "content"}}{{$p := .}}{{$d := .Data}}{{$s := $d.Sort}}{{$edit := $p.Can "targets.edit"}}
+<div class="crumbs"><a href="/domains">Domains</a><span>/</span><span>Names without a target</span></div>
+<div class="page-head">
+  <div><h1>Names without a target</h1><span class="summary">Names in unexpired certificates for the watched domains that no enabled target covers.</span></div>
+</div>
+{{- if not $d.Names}}
+<section class="card"><div class="empty"><span class="h3">No names without a target</span><span>Every name in an unexpired certificate has a target or is ignored.</span></div></section>
+{{- else}}
+<form class="row filters" method="get" action="/domains/names" role="search">
+  <input type="hidden" name="sort" value="{{$s.Key}}"><input type="hidden" name="dir" value="{{if $s.Desc}}desc{{else}}asc{{end}}">
+  <div class="filter">{{template "search-icon"}}<input class="input" type="search" name="q" value="{{$d.Query}}" placeholder="Filter: name, domain, issuer, tag" aria-label="Filter names" aria-keyshortcuts="/" title="Press / to filter" data-filter="#names">{{template "key-hint"}}</div>
+  {{- if $d.Tags}}<span class="chips" data-chip-group="#names">{{template "chips" $d.Tags}}</span>{{end}}
+  <noscript><button type="submit" class="btn btn-xs">Filter</button></noscript>
+</form>
+<div class="card clip">
+  {{- if $edit}}
+  <form id="ignore-name" method="post" action="/domains/names/ignore">{{template "csrf" $p.CSRF}}<input type="hidden" name="next" value="/domains/names" data-follow-url></form>
+  <form id="bulk-names" class="bulkbar" method="post" action="/targets/bulk-add" aria-label="Selected names">
+    {{template "csrf" $p.CSRF}}<input type="hidden" name="prefill" value="1"><input type="hidden" name="next" value="/domains/names" data-follow-url>
+    <span class="strong" data-bulk-count aria-live="polite">Selected names</span>
+    <button type="submit" class="btn btn-primary">Add as targets…</button>
+    <button type="submit" class="btn" formaction="/domains/names/ignore">Ignore</button>
+  </form>
+  {{- end}}
+  <table class="tbl cards compact" id="names" data-bulk-name="hosts" data-sort-default="domain" data-sort-key="{{$s.Key}}" data-sort-dir="{{if $s.Desc}}desc{{else}}asc{{end}}">
+    <thead><tr>
+      {{- if $edit}}<th class="chk"><input type="checkbox" data-select-all="#names" aria-label="Select all shown names"></th>{{end}}
+      {{- template "th" (dict "S" $s "K" "name" "L" "Name")}}
+      {{- template "th" (dict "S" $s "K" "domain" "L" "Domain")}}
+      {{- template "th" (dict "S" $s "K" "issuer" "L" "Issuer")}}
+      {{- template "th" (dict "S" $s "K" "issued" "L" "Last issued" "N" true)}}
+      {{- if $edit}}<th><span class="sr-only">Actions</span></th>{{end}}
+    </tr></thead>
+    <tbody>
+    {{- range $d.Names}}{{$u := .U}}
+      <tr data-search="{{.Search}}" data-tag="{{join .Tags " "}}"{{.SortAttrs}}{{if .Hidden}} hidden{{end}}>
+        {{- if $edit}}<td class="chk m-lead" data-label="">{{if not $u.Wildcard}}<label class="rowcheck"><input type="checkbox" form="bulk-names" name="hosts" value="{{$u.Name}}" aria-label="Select {{$u.Name}}"></label>{{end}}</td>{{end}}
+        <td data-label="Name" class="mono m-lead">{{$u.Name}}{{if $u.Wildcard}} <span class="tag" title="A wildcard is not a host; add the names under it">wildcard</span>{{end}}</td>
+        <td data-label="Domain"><a href="/domains/{{$u.DomainID}}" class="ink mono">{{$u.Domain}}</a></td>
+        <td data-label="Issuer">{{$u.Issuer}}</td>
+        <td data-label="Last issued" class="mono">{{date $p.Loc $u.Issued}}</td>
+        {{- if $edit}}<td data-label="" class="m-end"><button type="submit" form="ignore-name" name="hosts" value="{{$u.Name}}" class="btn btn-xs">Ignore</button></td>{{end}}
+      </tr>
+    {{- end}}
+    </tbody>
+  </table>
+  <div class="empty" data-empty-for="#names"{{if $d.Shown}} hidden{{end}}>No names match the filter.</div>
+</div>
+<span class="table-foot"><span data-count-for="#names" data-count-noun="names">{{$d.Shown}} of {{len $d.Names}} names</span></span>
+{{- end}}
+{{- if $d.Ignored}}
+<section class="card clip" id="ignored">
+  <div class="sec"><h2>Ignored names</h2><span class="meta">need no target</span></div>
+  {{- if $edit}}<form id="restore-name" method="post" action="/domains/names/restore">{{template "csrf" $p.CSRF}}<input type="hidden" name="next" value="/domains/names" data-follow-url></form>{{end}}
+  <table class="tbl cards compact">
+    <thead><tr><th>Name</th><th>Domain</th><th>Ignored by</th><th>When</th>{{if $edit}}<th><span class="sr-only">Actions</span></th>{{end}}</tr></thead>
+    <tbody>
+    {{- range $d.Ignored}}{{$u := .U}}
+      <tr>
+        <td data-label="Name" class="mono m-lead">{{$u.Name}}{{if $u.Wildcard}} <span class="tag">wildcard</span>{{end}}</td>
+        <td data-label="Domain"><a href="/domains/{{$u.DomainID}}" class="ink mono">{{$u.Domain}}</a></td>
+        <td data-label="Ignored by">{{$u.IgnoredBy}}</td>
+        <td data-label="When" class="mono muted">{{when $p.Loc $p.Now $u.IgnoredAt}}</td>
+        {{- if $edit}}<td data-label="" class="m-end"><button type="submit" form="restore-name" name="hosts" value="{{$u.Name}}" class="btn btn-xs">Restore</button></td>{{end}}
+      </tr>
+    {{- end}}
+    </tbody>
+  </table>
+</section>
+{{- end}}
+{{end}}

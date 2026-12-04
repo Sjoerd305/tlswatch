@@ -1,9 +1,10 @@
-{{define "content"}}{{$p := .}}{{$d := .Data}}{{$edit := $p.Can "targets.edit"}}
+{{define "content"}}{{$p := .}}{{$d := .Data}}{{$s := $d.Sort}}{{$edit := $p.Can "targets.edit"}}
 <div class="page-head">
   <div><h1>Domains</h1><span class="summary">Certificates issued for these names, as the Certificate Transparency logs publish them, matched against what the targets serve.</span></div>
-  {{- if $edit}}
-  <div class="actions row"><a href="/domains/new" class="btn btn-primary">Add domain</a></div>
-  {{- end}}
+  <div class="actions row">
+    {{- if $d.Domains}}<a href="/domains/names" class="btn">Names without a target{{if $d.Names}} ({{$d.Names}}){{end}}</a>{{end}}
+    {{- if $edit}}<a href="/domains/new" class="btn btn-primary">Add domain</a>{{end}}
+  </div>
 </div>
 {{- if $d.Failing}}
 <div class="notice warn" role="status">{{template "notice-icon" "warn"}}<div>{{$d.Failing}} {{plural $d.Failing "watch is" "watches are"}} not getting answers from the source. {{if $p.Can "settings.manage"}}Check <a href="/settings/ct">Settings › Certificate Transparency</a>.{{end}}</div></div>
@@ -12,17 +13,28 @@
 <section class="card"><div class="empty"><span class="h3">No domains watched yet</span><span>{{if $edit}}<a href="/domains/new">Add a domain</a>{{else}}Ask an operator to add a domain{{end}} to learn of every certificate publicly issued for it, including the ones no target serves.</span></div></section>
 {{- else}}
 <form class="row filters" method="get" action="/domains" role="search">
+  <input type="hidden" name="sort" value="{{$s.Key}}"><input type="hidden" name="dir" value="{{if $s.Desc}}desc{{else}}asc{{end}}">
   <div class="filter">{{template "search-icon"}}<input class="input" type="search" name="q" value="{{$d.Query}}" placeholder="Filter: domain, tag" aria-label="Filter domains" aria-keyshortcuts="/" title="Press / to filter" data-filter="#domains">{{template "key-hint"}}</div>
   <span class="chips" data-chip-group="#domains">{{template "chips" $d.Status}}</span>
+  <span class="divider"></span><span class="chips" data-chip-group="#domains">{{template "chips" $d.Missing}}</span>
   {{- if $d.Tags}}<span class="divider"></span><span class="chips" data-chip-group="#domains">{{template "chips" $d.Tags}}</span>{{end}}
   <noscript><button type="submit" class="btn btn-xs">Filter</button></noscript>
 </form>
 <div class="card clip">
-  <table class="tbl cards compact" id="domains">
-    <thead><tr><th>Status</th><th>Domain</th><th class="num">Issued, 30 days</th><th class="num">Open findings</th><th class="num">Without a target</th><th class="hide-890">Tags</th><th class="hide-1140">Last poll</th><th><span class="sr-only">Actions</span></th></tr></thead>
+  <table class="tbl cards compact" id="domains" data-sort-default="name" data-sort-key="{{$s.Key}}" data-sort-dir="{{if $s.Desc}}desc{{else}}asc{{end}}">
+    <thead><tr>
+      {{- template "th" (dict "S" $s "K" "status" "L" "Status")}}
+      {{- template "th" (dict "S" $s "K" "name" "L" "Domain")}}
+      {{- template "th" (dict "S" $s "K" "issued" "L" "Issued, 30 days" "C" "num" "N" true)}}
+      {{- template "th" (dict "S" $s "K" "findings" "L" "Open findings" "C" "num" "N" true)}}
+      {{- template "th" (dict "S" $s "K" "names" "L" "Without a target" "C" "num" "N" true)}}
+      <th class="hide-890">Tags</th>
+      {{- template "th" (dict "S" $s "K" "polled" "L" "Last poll" "C" "hide-1140" "N" true)}}
+      <th><span class="sr-only">Actions</span></th>
+    </tr></thead>
     <tbody>
     {{- range $d.Domains}}{{$dm := .D}}
-      <tr id="domain-{{$dm.ID}}" data-search="{{.Search}}" data-status="{{.StatusToken}}" data-tag="{{join $dm.Tags " "}}"{{if not $dm.Enabled}} class="muted"{{end}}{{if .Hidden}} hidden{{end}}>
+      <tr id="domain-{{$dm.ID}}" data-search="{{.Search}}" data-status="{{.StatusToken}}" data-tag="{{join $dm.Tags " "}}"{{if .Untargeted}} data-names="1"{{end}}{{.SortAttrs}}{{if not $dm.Enabled}} class="muted"{{end}}{{if .Hidden}} hidden{{end}}>
         <td data-label="Status" class="m-lead">{{$st := $dm.Status}}{{if eq $st "warning"}}<span class="st warn">{{if $dm.Unexpected}}Unexpected{{else}}CAA violation{{end}}</span>{{else if eq $st "unreachable"}}<span class="st crit">Source failing</span>{{else if eq $st "pending"}}<span class="st off">Not polled yet</span>{{else if eq $st "disabled"}}<span class="st off">Disabled</span>{{else}}<span class="st ok">Healthy</span>{{end}}</td>
         <td data-label="Domain" class="m-lead"><a href="/domains/{{$dm.ID}}" class="ink strong mono" data-row-link>{{$dm.Name}}</a>{{if $dm.Subdomains}} <span class="tag">+ subdomains</span>{{end}}</td>
         <td data-label="Issued" class="num mono m-end">{{$dm.Recent}}</td>
