@@ -29,7 +29,7 @@ func TestRenewalOverdueAlertsOnce(t *testing.T) {
 	}
 	e.flush()
 	mail := e.take("mail")
-	if len(mail) != 1 || !strings.HasPrefix(mail[0].Subject, "[warning] portal.example.nl:443 renewal overdue") {
+	if len(mail) != 1 || !strings.HasPrefix(mail[0].Subject, "[warning] Portal (portal.example.nl:443) renewal overdue") {
 		t.Fatalf("mail: %+v", mail)
 	}
 

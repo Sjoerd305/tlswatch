@@ -37,6 +37,9 @@ func (s *Service) Digest(ctx context.Context) (notify.Message, error) {
 	tag := "info"
 	for _, f := range findings {
 		df := notify.DigestFinding{Severity: string(f.Severity), HostPort: f.HostPort(), Kind: f.Kind.Label(), Details: f.Details}
+		if f.NodeID == 0 && f.DomainID == 0 && f.ScheduleID == 0 {
+			df.Name = f.TargetName
+		}
 		if f.Acked(now) {
 			df.AckBy = f.AckBy
 		}

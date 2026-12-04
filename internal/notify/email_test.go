@@ -25,7 +25,7 @@ func TestRenderHTML(t *testing.T) {
 	a := sampleAlert()
 	a.Details = `<script>alert("x")</script>`
 	m := Render(a)
-	for _, want := range []string{"portal.example.nl:443 expires in 6 days", ">crit<", ">6<", "days left", "https://tlswatch.example.nl/targets/3", "&lt;script&gt;"} {
+	for _, want := range []string{"Portal (portal.example.nl:443) expires in 6 days", ">crit<", ">6<", "days left", "https://tlswatch.example.nl/targets/3", "&lt;script&gt;"} {
 		if !strings.Contains(m.HTML, want) {
 			t.Errorf("alert HTML lacks %q", want)
 		}

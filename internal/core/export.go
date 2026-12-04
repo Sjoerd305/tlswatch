@@ -374,7 +374,13 @@ func (s *Service) targetsWithChannels(ctx context.Context) ([]Target, error) {
 	if err := s.TargetChannels(ctx, ts); err != nil {
 		return nil, err
 	}
-	sort.SliceStable(ts, func(i, j int) bool { return targetKey(ts[i]) < targetKey(ts[j]) })
+	sort.SliceStable(ts, func(i, j int) bool {
+		ki, kj := targetKey(ts[i]), targetKey(ts[j])
+		if ki != kj {
+			return ki < kj
+		}
+		return strings.ToLower(ts[i].Name) < strings.ToLower(ts[j].Name)
+	})
 	return ts, nil
 }
 
@@ -450,8 +456,8 @@ func (s *Service) channelLinks(ctx context.Context, q string) (map[int64][]int64
 	return m, rows.Err()
 }
 
-// targetKey is a target's identity in an import: its endpoint, as the
-// database's unique index has it.
+// targetKey is a target's endpoint as the database's unique index has it.
+// In an import, the targets of one endpoint are told apart by name.
 func targetKey(t Target) string {
 	return fmt.Sprintf("%s|%d|%s|%s", t.Host, t.Port, t.Protocol, t.ServerName)
 }
@@ -599,10 +605,18 @@ func (s *Service) PlanImport(ctx context.Context, data []byte) (ImportPlan, erro
 	}
 	var plan ImportPlan
 	var problems []string
-	byKey := map[string]Target{}
+	byKey := map[string][]Target{}
 	for _, t := range have {
-		byKey[targetKey(t)] = t
+		byKey[targetKey(t)] = append(byKey[targetKey(t)], t)
 	}
+	// Read every record first: which target a record is depends on the
+	// other records for its endpoint.
+	type fileTarget struct {
+		rec TargetRecord
+		t   Target
+		key string
+	}
+	var recs []fileTarget
 	seen := map[string]int{}
 	for i, rec := range f.Targets {
 		where := fmt.Sprintf("targets[%d]", i+1)
@@ -627,16 +641,53 @@ func (s *Service) PlanImport(ctx context.Context, data []byte) (ImportPlan, erro
 				t, key = bare, targetKey(bare)
 			}
 		}
-		if first, ok := seen[key]; ok {
+		named := key + "|" + strings.ToLower(t.Name)
+		if first, ok := seen[named]; ok {
 			problems = append(problems, fmt.Sprintf("%s: repeats targets[%d]", where, first))
 			continue
 		}
-		seen[key] = i + 1
+		seen[named] = i + 1
+		recs = append(recs, fileTarget{rec, t, key})
+	}
+	// Match records to targets per endpoint: by name first, then a single
+	// record left over takes the single target left over, so a renamed
+	// target keeps its history as it did when an endpoint was one target.
+	matched := map[int]Target{} // by record index
+	kept := map[int64]bool{}
+	byEndpoint := map[string][]int{}
+	for n, r := range recs {
+		byEndpoint[r.key] = append(byEndpoint[r.key], n)
+	}
+	for key, ns := range byEndpoint {
+		var restRecs []int
+		var restHave []Target
+		for _, n := range ns {
+			for _, old := range byKey[key] {
+				if !kept[old.ID] && strings.EqualFold(old.Name, recs[n].t.Name) {
+					matched[n], kept[old.ID] = old, true
+					break
+				}
+			}
+			if _, ok := matched[n]; !ok {
+				restRecs = append(restRecs, n)
+			}
+		}
+		for _, old := range byKey[key] {
+			if !kept[old.ID] {
+				restHave = append(restHave, old)
+			}
+		}
+		if len(restRecs) == 1 && len(restHave) == 1 {
+			matched[restRecs[0]], kept[restHave[0].ID] = restHave[0], true
+		}
+	}
+	for n, r := range recs {
+		t := r.t
 		c := ImportChange{Op: ImportAdded, Label: endpointLabel(t), Name: t.Name, target: t}
-		if old, ok := byKey[key]; ok {
+		if old, ok := matched[n]; ok {
 			c.id = old.ID
 			switch {
-			case rec.Pin == "":
+			case r.rec.Pin == "":
 				// No pin in the file keeps the target's.
 				t.PinnedFP, t.PinSource = old.PinnedFP, old.PinSource
 			case old.PinSource == PinManual && old.PinnedFP == t.PinnedFP:
@@ -652,7 +703,7 @@ func (s *Service) PlanImport(ctx context.Context, data []byte) (ImportPlan, erro
 		plan.Changes = append(plan.Changes, c)
 	}
 	for _, t := range have {
-		if _, ok := seen[targetKey(t)]; !ok {
+		if !kept[t.ID] {
 			plan.Changes = append(plan.Changes, ImportChange{Op: ImportAbsent, Label: endpointLabel(t), Name: t.Name, id: t.ID})
 		}
 	}

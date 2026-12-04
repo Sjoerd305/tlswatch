@@ -28,6 +28,12 @@ func TestParseEndpoints(t *testing.T) {
 			t.Errorf("line %d: got %+v, want %+v", want[i].Line, eps[i], want[i])
 		}
 	}
+	// The same endpoint under different names is several targets; under
+	// the same name, in any case, it repeats.
+	eps, errs = parseEndpoints("api.example.nl API (prod)\napi.example.nl API (test)\napi.example.nl:443 api (TEST)", probe.TLS)
+	if len(eps) != 2 || len(errs) != 1 || !strings.HasPrefix(errs[0], "Line 3: repeats line 2") {
+		t.Fatalf("names on one endpoint: %+v %q", eps, errs)
+	}
 	// protocol= and sni= after the host: the port defaults from the line's
 	// protocol; anything else is the name.
 	eps, errs = parseEndpoints("10.0.0.5 protocol=smtp sni=Mail.Example.nl Mail\n10.0.0.6 sni=10.0.0.7\n10.0.0.8 protocol=gopher\n10.0.0.9 x=1", probe.TLS)

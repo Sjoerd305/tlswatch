@@ -634,13 +634,15 @@ func (s *Server) targetNew(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "target-form", &Page{Title: "Add target", Nav: "targets", Data: f})
 }
 
-// duplicateTarget is the configuration of t for a new target: the same port,
-// protocol, node, trust, renewal, thresholds, schedule, channels, tags and
-// notes, without its host, name, state or history. The server name is kept
-// only when it was set apart from the host, so a new host gets its own.
+// duplicateTarget is the configuration of t for a new target: the same host,
+// port, protocol, node, trust, renewal, thresholds, schedule, channels, tags
+// and notes, without its name, state or history. Keeping the host serves a
+// second target on the same endpoint, told apart by name, as well as a copy
+// for another host. The server name is kept only when it was set apart from
+// the host, so a changed host gets its own.
 func duplicateTarget(t core.Target) core.Target {
 	n := core.Target{
-		Port: t.Port, Protocol: t.Protocol, NodeID: t.NodeID, NodeName: t.NodeName,
+		Host: t.Host, Port: t.Port, Protocol: t.Protocol, NodeID: t.NodeID, NodeName: t.NodeName,
 		Trust: t.Trust, BundleID: t.BundleID, BundleName: t.BundleName,
 		RenewalManaged: t.RenewalManaged, RenewalSet: t.RenewalSet, ExpectedIssuer: t.ExpectedIssuer,
 		WarnDays: t.WarnDays, CritDays: t.CritDays, WarnPct: t.WarnPct, CritPct: t.CritPct, RenewalPct: t.RenewalPct,
@@ -836,7 +838,7 @@ func (s *Server) targetSave(w http.ResponseWriter, r *http.Request) {
 	id, err := s.Core.SaveTarget(ctx, f.T, u.Email)
 	if err != nil {
 		if errors.Is(err, core.ErrTargetExists) {
-			f.Errors["host"] = err.Error()
+			f.Errors["name"] = err.Error()
 			s.renderStatus(w, r, http.StatusBadRequest, "target-form", &Page{Title: title, Nav: "targets", Data: f})
 			return
 		}

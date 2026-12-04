@@ -440,6 +440,46 @@ func TestTargetValidation(t *testing.T) {
 	}
 }
 
+// One endpoint may be several targets told apart by name, for instance to
+// verify it against the CA bundles of several environments. The name
+// compares without regard to case, on a new target and on a rename.
+func TestSameEndpointSeveralTargets(t *testing.T) {
+	e := newEnv(t)
+	st := e.svc.CurrentSettings(e.ctx)
+	save := func(name string) (int64, error) {
+		tg := Target{Name: name, Host: "api.example.nl", Port: 443, Protocol: probe.TLS, Trust: probe.TrustSystem, Enabled: true, AllChannels: true}
+		if errs := tg.Validate(st); len(errs) != 0 {
+			t.Fatalf("%s: %v", name, errs)
+		}
+		return e.svc.SaveTarget(e.ctx, tg, "test")
+	}
+	prod, err := save("API (prod)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	test, err := save("API (test)")
+	if err != nil {
+		t.Fatalf("second target on the same endpoint: %v", err)
+	}
+	if _, err := save("api (TEST)"); !errors.Is(err, ErrTargetExists) {
+		t.Errorf("same endpoint and name in another case: %v", err)
+	}
+	if _, err := save(""); err != nil {
+		t.Errorf("a third under the default name: %v", err)
+	}
+	tg, err := e.svc.Target(e.ctx, test)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.Name = "api (prod)"
+	if _, err := e.svc.SaveTarget(e.ctx, tg, "test"); !errors.Is(err, ErrTargetExists) {
+		t.Errorf("rename onto a sibling's name: %v", err)
+	}
+	if p, err := e.svc.Target(e.ctx, prod); err != nil || p.Name != "API (prod)" {
+		t.Errorf("first target: %+v %v", p, err)
+	}
+}
+
 // Two spellings of one IPv6 address are one endpoint.
 func TestIPv6SpellingsAreOneEndpoint(t *testing.T) {
 	e := newEnv(t)

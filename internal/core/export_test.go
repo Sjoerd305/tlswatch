@@ -304,3 +304,93 @@ func pemLine(c *x509.Certificate) string {
 	}
 	return out
 }
+
+// Several targets on one endpoint, told apart by name, export and import
+// again unchanged. Within an endpoint a record is matched by name, and a
+// single record left over takes the single target left over, so a rename
+// keeps the target and its history.
+func TestImportSeveralTargetsPerEndpoint(t *testing.T) {
+	e := newEnv(t)
+	b, err := e.svc.SaveBundle(e.ctx, 0, "Test trust", string(pemOf(newCA(t, "Test").cert)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod := e.target(func(t *Target) { t.Name = "Portal (prod)" })
+	test := e.target(func(t *Target) { t.Name = "Portal (test)"; t.Trust, t.BundleID = probe.TrustBundle, b })
+	byName := func(p ImportPlan) map[string]ImportChange {
+		m := map[string]ImportChange{}
+		for _, c := range p.Changes {
+			m[c.Op+" "+c.Name] = c
+		}
+		return m
+	}
+	doc, err := e.svc.Export(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(doc), "bundle: Test trust") {
+		t.Fatalf("export:\n%s", doc)
+	}
+	plan, err := e.svc.PlanImport(e.ctx, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := byName(plan)
+	if len(plan.Changes) != 2 || ops["unchanged Portal (prod)"].id != prod.ID || ops["unchanged Portal (test)"].id != test.ID {
+		t.Fatalf("round trip: %+v", plan.Changes)
+	}
+
+	// One renamed: a change of the target.
+	renamed := strings.Replace(string(doc), "name: Portal (test)", "name: Portal (acceptance)", 1)
+	plan, err = e.svc.PlanImport(e.ctx, []byte(renamed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops = byName(plan)
+	if len(plan.Changes) != 2 || ops["unchanged Portal (prod)"].id != prod.ID || ops["changed Portal (acceptance)"].id != test.ID {
+		t.Fatalf("rename: %+v", plan.Changes)
+	}
+	res, err := e.svc.ApplyImport(e.ctx, plan, true, "importer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Added != 0 || res.Changed != 1 || res.Removed != 0 {
+		t.Fatalf("result %+v", res)
+	}
+	if got, _ := e.svc.Target(e.ctx, test.ID); got.Name != "Portal (acceptance)" || got.BundleID != b {
+		t.Fatalf("renamed target: %+v", got)
+	}
+
+	// A third added next to them.
+	plan, err = e.svc.PlanImport(e.ctx, []byte(renamed+"  - host: portal.example.nl\n    name: Portal (dev)\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops = byName(plan)
+	if len(plan.Changes) != 3 || ops["added Portal (dev)"].Op != ImportAdded || ops["unchanged Portal (acceptance)"].id != test.ID {
+		t.Fatalf("add: %+v", plan.Changes)
+	}
+	if _, err := e.svc.ApplyImport(e.ctx, plan, true, "importer"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two names gone and two new ones: which is which cannot be told, so
+	// they are added and the old ones are absent.
+	two := "version: 1\ntargets:\n  - host: portal.example.nl\n    name: A\n  - host: portal.example.nl\n    name: B\n"
+	plan, err = e.svc.PlanImport(e.ctx, []byte(two))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops = byName(plan)
+	for _, want := range []string{"added A", "added B", "absent Portal (prod)", "absent Portal (acceptance)", "absent Portal (dev)"} {
+		if _, ok := ops[want]; !ok {
+			t.Errorf("ambiguous renames lack %q: %+v", want, plan.Changes)
+		}
+	}
+
+	// The same endpoint and name twice, in another case, is a repeat.
+	dup := "version: 1\ntargets:\n  - host: portal.example.nl\n    name: A\n  - host: portal.example.nl\n    name: a\n"
+	if _, err := e.svc.PlanImport(e.ctx, []byte(dup)); err == nil || !strings.Contains(err.Error(), "targets[2] portal.example.nl: repeats targets[1]") {
+		t.Fatalf("repeat by name: %v", err)
+	}
+}

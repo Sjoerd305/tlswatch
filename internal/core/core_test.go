@@ -235,10 +235,10 @@ func TestExpiryLifecycle(t *testing.T) {
 	}
 	e.flush()
 	mail := e.take("mail")
-	if len(mail) != 1 || !strings.HasPrefix(mail[0].Subject, "[warning] portal.example.nl:443 expires in 29 days") {
+	if len(mail) != 1 || !strings.HasPrefix(mail[0].Subject, "[warning] Portal (portal.example.nl:443) expires in 29 days") {
 		t.Fatalf("mail: %+v", mail)
 	}
-	if !strings.Contains(mail[0].HTML, "portal.example.nl:443 expires in 29 days") {
+	if !strings.Contains(mail[0].HTML, "Portal (portal.example.nl:443) expires in 29 days") {
 		t.Fatal("queued alert lost its HTML part")
 	}
 	if tm := e.take("telegram"); len(tm) != 0 {
@@ -310,7 +310,7 @@ func TestExpiryLifecycle(t *testing.T) {
 	e.flush()
 	mail = e.take("mail")
 	// Recovery and the change notice are collapsed into one message.
-	if len(mail) != 1 || !strings.Contains(mail[0].Body, "[resolved] portal.example.nl:443 expiring resolved") || !strings.Contains(mail[0].Body, "certificate changed") {
+	if len(mail) != 1 || !strings.Contains(mail[0].Body, "[resolved] Portal (portal.example.nl:443) expiring resolved") || !strings.Contains(mail[0].Body, "certificate changed") {
 		t.Fatalf("mail after renewal: %+v", mail)
 	}
 	if m := e.take("telegram"); len(m) != 1 || !strings.HasPrefix(m[0].Subject, "[resolved]") {

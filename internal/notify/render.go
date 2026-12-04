@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -113,6 +114,24 @@ func phrase(a AlertData) string {
 	return a.Kind
 }
 
+// subjectWhere is what an alert's subject is about: the endpoint, preceded
+// by the target's name when it has one other than its host, so targets that
+// share an endpoint are told apart. Node, domain and discovery alerts keep
+// their own wording.
+func subjectWhere(a AlertData) string {
+	if a.Node || a.Domain || a.Discovery || a.TargetName == "" {
+		return a.HostPort
+	}
+	host := a.HostPort
+	if h, _, err := net.SplitHostPort(a.HostPort); err == nil {
+		host = h
+	}
+	if strings.EqualFold(strings.TrimSuffix(a.TargetName, "."), strings.TrimSuffix(host, ".")) {
+		return a.HostPort
+	}
+	return a.TargetName + " (" + a.HostPort + ")"
+}
+
 // Render builds the message for one alert. The subject starts with the
 // severity in brackets so mail rules can route it.
 func Render(a AlertData) Message {
@@ -121,7 +140,8 @@ func Render(a AlertData) Message {
 		loc = time.UTC
 	}
 	tag := a.Severity
-	subject := fmt.Sprintf("%s %s", a.HostPort, phrase(a))
+	where := subjectWhere(a)
+	subject := fmt.Sprintf("%s %s", where, phrase(a))
 	switch a.Event {
 	case EventEscalate:
 		subject += ", escalated"
@@ -129,7 +149,7 @@ func Render(a AlertData) Message {
 		subject += ", still open since " + a.OpenedAt.In(loc).Format("2 Jan")
 	case EventRecover:
 		tag = "resolved"
-		subject = fmt.Sprintf("%s %s resolved", a.HostPort, strings.ToLower(a.KindLabel))
+		subject = fmt.Sprintf("%s %s resolved", where, strings.ToLower(a.KindLabel))
 	}
 	// One list of fields feeds the plain text and the HTML part.
 	var rows []kv
@@ -327,6 +347,9 @@ func (d DigestData) acknowledged() int {
 // DigestFinding is an open finding in the digest.
 type DigestFinding struct {
 	Severity, HostPort, Kind, Details, AckBy string
+	// Name is the target's name for a finding on a target, so targets
+	// sharing an endpoint are told apart; empty for other findings.
+	Name string
 }
 
 // DigestExpiry is a certificate expiring within 30 days.
@@ -358,7 +381,11 @@ func RenderDigest(d DigestData, tag string) Message {
 		if f.AckBy != "" {
 			ack = " (acknowledged by " + f.AckBy + ")"
 		}
-		fmt.Fprintf(&b, "  [%s] %s %s: %s%s\n", f.Severity, f.HostPort, f.Kind, f.Details, ack)
+		where := f.HostPort
+		if f.Name != "" {
+			where = f.Name + " (" + f.HostPort + ")"
+		}
+		fmt.Fprintf(&b, "  [%s] %s %s: %s%s\n", f.Severity, where, f.Kind, f.Details, ack)
 	}
 	none := func(n int) {
 		if n == 0 {
