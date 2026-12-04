@@ -417,6 +417,29 @@ func TestCTUntargetedNames(t *testing.T) {
 	if strings.Join(got, ",") != "*.dev.example.nl,api.example.nl,old.example.nl" {
 		t.Fatalf("names: %v", got)
 	}
+	// The Domains list counts the same names per watch, and nothing for a
+	// watch without issuances.
+	other := Domain{ID: d.ID + 100, Name: "example.org", Subdomains: true}
+	counted := func(want int) {
+		t.Helper()
+		all, err := e.svc.Untargeted(e.ctx, d, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, u := range all {
+			if u.DomainID != d.ID || u.Domain != "example.nl" {
+				t.Fatalf("%+v is not under the watch", u)
+			}
+			if !u.Ignored {
+				n++
+			}
+		}
+		if n != want {
+			t.Fatalf("%d names without a target, want %d: %+v", n, want, all)
+		}
+	}
+	counted(3)
 	iss, _ := e.svc.Issuances(e.ctx, d.ID, 0)
 	for _, i := range iss {
 		if tn := i.TargetNames(d); i.Serial == "6001" && strings.Join(tn, ",") != "portal.example.nl,api.example.nl" {
@@ -438,8 +461,64 @@ func TestCTUntargetedNames(t *testing.T) {
 	if strings.Join(got, ",") != "*.dev.example.nl,admin.example.nl,api.example.nl,old.example.nl" {
 		t.Fatalf("names with an unexpected issuance: %v", got)
 	}
+	counted(4)
 	e.clock.Add(days(91))
 	if names, _ = e.svc.UntargetedNames(e.ctx, d); len(names) != 1 || names[0].Name != "old.example.nl" {
 		t.Fatalf("after the 90-day certificates expired: %+v", names)
+	}
+	counted(1)
+}
+
+// An ignored name leaves the names without a target and is listed as
+// ignored until it is restored; only a name that is listed can be ignored.
+func TestCTIgnoreNames(t *testing.T) {
+	e, stub := ctEnv(t)
+	now := e.clock.Now()
+	stub.entry(70, "portal.example.nl", []string{"portal.example.nl", "api.example.nl", "*.dev.example.nl", "mail.example.nl"},
+		"C=US, O=Let's Encrypt, CN=R10", "7001", now.Add(-time.Hour), now.Add(days(90)))
+	e.target(nil) // portal.example.nl
+	d := e.watch("example.nl")
+	if err := e.svc.PollDomains(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() (open, ignored string) {
+		t.Helper()
+		all, err := e.svc.Untargeted(e.ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var o, i []string
+		for _, u := range all {
+			if u.Ignored {
+				if u.IgnoredBy != "Op" || u.IgnoredAt != now.Unix() {
+					t.Fatalf("%+v", u)
+				}
+				i = append(i, u.Name)
+			} else {
+				o = append(o, u.Name)
+			}
+		}
+		return strings.Join(o, ","), strings.Join(i, ",")
+	}
+	// A targeted name, a name outside the watch and a repeat are not taken.
+	done, err := e.svc.IgnoreNames(e.ctx, []string{"MAIL.example.nl ", "*.dev.example.nl", "portal.example.nl", "elsewhere.example.com", "mail.example.nl"}, "Op")
+	if err != nil || strings.Join(done, ",") != "mail.example.nl,*.dev.example.nl" {
+		t.Fatalf("ignored %v, %v", done, err)
+	}
+	if o, i := listed(); o != "api.example.nl" || i != "*.dev.example.nl,mail.example.nl" {
+		t.Fatalf("open %q, ignored %q", o, i)
+	}
+	if names, _ := e.svc.UntargetedNames(e.ctx, d); len(names) != 1 || names[0].Name != "api.example.nl" {
+		t.Fatalf("names: %+v", names)
+	}
+	if done, _ := e.svc.IgnoreNames(e.ctx, []string{"mail.example.nl"}, "Op"); len(done) != 0 {
+		t.Fatalf("ignored twice: %v", done)
+	}
+	done, err = e.svc.RestoreNames(e.ctx, []string{"mail.example.nl", "api.example.nl"})
+	if err != nil || strings.Join(done, ",") != "mail.example.nl" {
+		t.Fatalf("restored %v, %v", done, err)
+	}
+	if o, i := listed(); o != "api.example.nl,mail.example.nl" || i != "*.dev.example.nl" {
+		t.Fatalf("after restore: open %q, ignored %q", o, i)
 	}
 }

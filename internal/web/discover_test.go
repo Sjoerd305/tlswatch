@@ -110,8 +110,12 @@ func TestDiscoverFromCT(t *testing.T) {
 			t.Errorf("domain page lacks %q", want)
 		}
 	}
-	if strings.Contains(page, `value="*.dev.example.nl"`) {
+	// A wildcard cannot be ticked to add, but can be ignored.
+	if strings.Contains(page, `<input type="checkbox" form="bulk-names" name="hosts" value="*.dev.example.nl"`) {
 		t.Error("a wildcard can be ticked")
+	}
+	if !strings.Contains(page, `form="ignore-name" name="hosts" value="*.dev.example.nl"`) {
+		t.Error("a wildcard cannot be ignored")
 	}
 	add := hs.do(authz.Operator, "POST", "/targets/bulk-add", url.Values{"prefill": {"1"}, "hosts": {"api.example.nl", "portal.example.nl"}}, true).Body.String()
 	if !strings.Contains(add, "api.example.nl\nportal.example.nl</textarea>") {

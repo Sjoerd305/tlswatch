@@ -56,7 +56,9 @@
 //                                      and the URL follows so a live refresh
 //                                      renders the same state); the link's
 //                                      text swaps with data-label-less
-//   [data-select-all="#table"]         checks the shown rows' input[name=id];
+//   [data-select-all="#table"]         checks the shown rows' input[name=id]
+//                                      (or the name in the table's
+//                                      data-bulk-name);
 //                                      [data-bulk-count] shows how many
 //   meta[name=tlswatch-stamp]          a live page: it polls /api/v1/stamp and
 //                                      swaps in a fresh render when data changed
@@ -459,8 +461,11 @@ async function runTest(btn) {
     }
 }
 // ---------- Bulk selection ----------
+function bulkName(table) {
+    return (table instanceof HTMLElement ? table.dataset["bulkName"] : undefined) ?? "id";
+}
 function bulkBoxes(table) {
-    return $$('tbody > tr input[type="checkbox"][name="id"]', table);
+    return $$(`tbody > tr input[type="checkbox"][name="${bulkName(table)}"]`, table);
 }
 function updateBulk(tableSel) {
     const table = $(tableSel);
@@ -947,8 +952,8 @@ onReady(() => {
             selectAll(box);
             return;
         }
-        const table = box.name === "id" ? box.closest("table[id]") : null;
-        if (table !== null) {
+        const table = box.closest("table[id]");
+        if (table !== null && box.name === bulkName(table)) {
             // Grouping can show the same target under several tags.
             for (const peer of bulkBoxes(table))
                 if (peer.value === box.value)

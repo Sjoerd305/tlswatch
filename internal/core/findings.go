@@ -203,15 +203,29 @@ type AlertEntry struct {
 
 // Alerts returns the alert log of a finding or of all findings of a target.
 func (s *Service) Alerts(ctx context.Context, findingID, targetID int64, limit int) ([]AlertEntry, error) {
+	if findingID != 0 {
+		return s.alerts(ctx, "finding", findingID, limit)
+	}
+	return s.alerts(ctx, "target", targetID, limit)
+}
+
+// DomainAlerts returns the alert log of all findings of a domain watch.
+func (s *Service) DomainAlerts(ctx context.Context, domainID int64, limit int) ([]AlertEntry, error) {
+	return s.alerts(ctx, "domain", domainID, limit)
+}
+
+// alerts reads the alert log of one finding, or of the findings of a
+// target or a domain watch.
+func (s *Service) alerts(ctx context.Context, of string, arg int64, limit int) ([]AlertEntry, error) {
 	q := `SELECT a.id, COALESCE(a.finding_id, 0), c.name, a.event, a.created_at, a.state, a.attempts, a.sent_at, a.error, a.subject, a.next_attempt, a.ref
 		FROM alerts a JOIN channels c ON c.id = a.channel_id `
-	var arg int64
-	if findingID != 0 {
+	switch of {
+	case "finding":
 		q += "WHERE a.finding_id = ?"
-		arg = findingID
-	} else {
+	case "domain":
+		q += "JOIN findings f ON f.id = a.finding_id WHERE f.domain_id = ?"
+	default:
 		q += "JOIN findings f ON f.id = a.finding_id WHERE f.target_id = ?"
-		arg = targetID
 	}
 	q += " ORDER BY a.id DESC LIMIT ?"
 	rows, err := s.DB.R.QueryContext(ctx, q, arg, limit)

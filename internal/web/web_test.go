@@ -180,6 +180,9 @@ var protected = []route{
 	{"POST", "/api/v1/targets/1/check", authz.EditTargets},
 	{"POST", "/api/v1/targets/check-all", authz.EditTargets},
 	{"POST", "/api/v1/targets/test", authz.EditTargets},
+	{"GET", "/domains/names", authz.ViewData},
+	{"POST", "/domains/names/ignore", authz.EditTargets},
+	{"POST", "/domains/names/restore", authz.EditTargets},
 	{"POST", "/findings/1/ack", authz.Acknowledge},
 	{"POST", "/findings/ack", authz.Acknowledge},
 	{"POST", "/findings/1/unack", authz.Acknowledge},
@@ -1097,8 +1100,17 @@ func TestDomainPagesAndPermissions(t *testing.T) {
 		id, now, strconv.FormatInt(iid, 10), now); err != nil {
 		t.Fatal(err)
 	}
+	// An alert sent for the finding is listed on the domain page.
+	if _, err := hs.db.W.Exec(`INSERT INTO channels(id,name,kind,settings,created_at,updated_at) VALUES(7,'ops mail','smtp',x'00',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hs.db.W.Exec(`INSERT INTO alerts(finding_id, channel_id, event, created_at, state, next_attempt, sent_at) SELECT id, 7, 'open', ?, 'sent', ?, ? FROM findings WHERE domain_id = ?`, now, now, now, id); err != nil {
+		t.Fatal(err)
+	}
 	body := hs.do(authz.Viewer, "GET", "/domains", nil, false).Body.String()
-	for _, want := range []string{`class="st warn">Unexpected</span>`, `example.nl`, `customer:example`} {
+	// The name without a target is counted in the list, linking to it.
+	for _, want := range []string{`class="st warn">Unexpected</span>`, `example.nl`, `customer:example`, `data-sort="names">Without a target<`,
+		fmt.Sprintf(`<a href="/domains/%d#untargeted" class="ink">1</a>`, id)} {
 		if !strings.Contains(body, want) {
 			t.Errorf("list lacks %q", want)
 		}
@@ -1107,7 +1119,8 @@ func TestDomainPagesAndPermissions(t *testing.T) {
 	// The row carries the text and state the chip filter keys on, and the
 	// unserved name is listed as a name without a target.
 	for _, want := range []string{`admin.example.nl`, `Let&#39;s Encrypt`, `pill warn">unexpected`, `Unexpected certificate`, `https://crt.sh/?id=9`,
-		`<tr data-search="admin.example.nl let&#39;s encrypt unexpected " data-state="unexpected">`, `Names without a target`, `<td data-label="Name" class="mono m-lead">admin.example.nl</td>`} {
+		`<tr data-search="admin.example.nl let&#39;s encrypt unexpected " data-state="unexpected">`, `Names without a target`, `<td data-label="Name" class="mono m-lead">admin.example.nl</td>`,
+		`<h2>Alerts sent</h2>`, `opened · ops mail`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -1121,6 +1134,66 @@ func TestDomainPagesAndPermissions(t *testing.T) {
 	}
 	if !strings.Contains(body, `name="hosts" value="admin.example.nl"`) {
 		t.Error("operator cannot tick the name without a target")
+	}
+	// The Domains list sorts and keeps the watches with names without a
+	// target; the names of all watches are on one page.
+	body = hs.do(authz.Viewer, "GET", "/domains?sort=names&dir=desc&names=1", nil, false).Body.String()
+	for _, want := range []string{`data-names="1" data-sort-name="example.nl"`, `data-sort-names="1"`, `aria-sort="descending"`,
+		`href="/domains/names" class="btn">Names without a target (1)</a>`, `data-chip-key="names" data-chip-value="1"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sorted list lacks %q", want)
+		}
+	}
+	body = hs.do(authz.Viewer, "GET", "/domains/names", nil, false).Body.String()
+	for _, want := range []string{`<td data-label="Name" class="mono m-lead">admin.example.nl</td>`, fmt.Sprintf(`<a href="/domains/%d" class="ink mono">example.nl</a>`, id), `1 of 1 names`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("names page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "Ignore</button>") || strings.Contains(body, `type="checkbox"`) {
+		t.Error("viewer can tick or ignore a name")
+	}
+	body = hs.do(authz.Operator, "GET", "/domains/names", nil, false).Body.String()
+	for _, want := range []string{`<input type="checkbox" form="bulk-names" name="hosts" value="admin.example.nl"`, `form="ignore-name" name="hosts" value="admin.example.nl"`,
+		`data-select-all="#names"`, `formaction="/domains/names/ignore"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("names page for an operator lacks %q", want)
+		}
+	}
+	// Ignoring takes the name off the lists and the count, audited; a name
+	// that is not listed is not taken; restoring brings it back.
+	rec = hs.do(authz.Operator, "POST", "/domains/names/ignore", url.Values{"hosts": {"admin.example.nl", "nowhere.example.nl"}, "next": {fmt.Sprintf("/domains/%d", id)}}, true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != fmt.Sprintf("/domains/%d", id) {
+		t.Fatalf("ignore: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	var details string
+	_ = hs.db.R.QueryRow("SELECT object || '|' || details FROM audit WHERE action = 'name.ignore'").Scan(&details)
+	if details != "admin.example.nl|admin.example.nl" {
+		t.Errorf("audit: %q", details)
+	}
+	body = hs.do(authz.Operator, "GET", "/domains", nil, false).Body.String()
+	if strings.Contains(body, "#untargeted") || !strings.Contains(body, `class="btn">Names without a target</a>`) {
+		t.Error("an ignored name is still counted in the list")
+	}
+	body = hs.do(authz.Operator, "GET", fmt.Sprintf("/domains/%d", id), nil, false).Body.String()
+	if strings.Contains(body, `name="hosts" value="admin.example.nl"`) || !strings.Contains(body, `<a href="/domains/names?q=example.nl#ignored">1 ignored</a>`) {
+		t.Error("the domain page does not show the name as ignored")
+	}
+	body = hs.do(authz.Operator, "GET", "/domains/names", nil, false).Body.String()
+	for _, want := range []string{`No names without a target`, `Ignored names`, `form="restore-name" name="hosts" value="admin.example.nl"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("names page after ignoring lacks %q", want)
+		}
+	}
+	if rec := hs.do(authz.Viewer, "POST", "/domains/names/restore", url.Values{"hosts": {"admin.example.nl"}}, true); rec.Code != http.StatusForbidden {
+		t.Errorf("viewer restores a name: %d", rec.Code)
+	}
+	rec = hs.do(authz.Operator, "POST", "/domains/names/restore", url.Values{"hosts": {"admin.example.nl"}, "next": {"//evil.example/x"}}, true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/domains/names" {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if body = hs.do(authz.Operator, "GET", fmt.Sprintf("/domains/%d", id), nil, false).Body.String(); !strings.Contains(body, `name="hosts" value="admin.example.nl"`) {
+		t.Error("a restored name is not listed again")
 	}
 	// The finding is on the findings page with the domain as its subject.
 	body = hs.do(authz.Viewer, "GET", "/findings", nil, false).Body.String()

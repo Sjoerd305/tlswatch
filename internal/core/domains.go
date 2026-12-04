@@ -1074,22 +1074,37 @@ func (s *Service) IssuanceStats(ctx context.Context) (map[string]int, []Domain, 
 // timeout. Tests point CTBase at a stub server.
 var _ = http.DefaultClient
 
-// UntargetedName is a name in a recent known or acknowledged issuance that
-// no enabled target covers.
+// UntargetedName is a name in an unexpired issuance that no enabled target
+// covers, under the watch it was issued for.
 type UntargetedName struct {
 	Name     string
 	Wildcard bool // listed, but not added as a target directly
 	Issuer   string
 	Issued   int64 // the latest issuance that names it
+	DomainID int64
+	Domain   string
+	// Ignored names need no target, an operator decided; they are listed
+	// apart and not counted.
+	Ignored   bool
+	IgnoredBy string
+	IgnoredAt int64
 }
 
-// UntargetedNames lists, for a domain watch, every name under it in an
+// Untargeted lists, for each of the watches, every name under it in an
 // unexpired issuance, whatever its state, that no enabled target covers by
-// its host or server name. A wildcard is covered by a target on a name it
-// covers.
-func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedName, error) {
-	now := s.now().Unix()
-	is, err := s.Issuances(ctx, d.ID, 0)
+// its host or server name, the ignored ones included and marked. A
+// wildcard is covered by a target on a name it covers. The names are in
+// the order of the watches and by name within one. The targets, the
+// issuances and the ignored names are read once for all watches.
+func (s *Service) Untargeted(ctx context.Context, ds ...Domain) ([]UntargetedName, error) {
+	if len(ds) == 0 {
+		return nil, nil
+	}
+	var only int64
+	if len(ds) == 1 {
+		only = ds[0].ID
+	}
+	is, err := s.Issuances(ctx, only, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1097,6 +1112,45 @@ func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedNa
 	if err != nil {
 		return nil, err
 	}
+	ignored, err := s.ignoredNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	by := map[int64][]Issuance{}
+	for _, i := range is {
+		by[i.DomainID] = append(by[i.DomainID], i)
+	}
+	now := s.now().Unix()
+	var out []UntargetedName
+	for _, d := range ds {
+		for _, u := range untargeted(d, by[d.ID], ts, now) {
+			if ig, ok := ignored[u.Name]; ok {
+				u.Ignored, u.IgnoredBy, u.IgnoredAt = true, ig.IgnoredBy, ig.IgnoredAt
+			}
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+// UntargetedNames are the names of one watch that still need a target:
+// Untargeted without the ignored ones.
+func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedName, error) {
+	all, err := s.Untargeted(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, u := range all {
+		if !u.Ignored {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+// untargeted is the names of d's issuances that no target in ts covers.
+func untargeted(d Domain, is []Issuance, ts []Target, now int64) []UntargetedName {
 	covered := func(name string) bool {
 		for _, t := range ts {
 			if ct.Covers(name, t.Host) || t.ServerName != "" && ct.Covers(name, t.ServerName) {
@@ -1122,7 +1176,7 @@ func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedNa
 			if old, ok := found[n]; ok && old.Issued >= issued {
 				continue
 			}
-			found[n] = UntargetedName{Name: n, Wildcard: strings.HasPrefix(n, "*."), Issuer: i.Issuer(), Issued: issued}
+			found[n] = UntargetedName{Name: n, Wildcard: strings.HasPrefix(n, "*."), Issuer: i.Issuer(), Issued: issued, DomainID: d.ID, Domain: d.Name}
 		}
 	}
 	out := make([]UntargetedName, 0, len(found))
@@ -1130,7 +1184,76 @@ func (s *Service) UntargetedNames(ctx context.Context, d Domain) ([]UntargetedNa
 		out = append(out, u)
 	}
 	slices.SortFunc(out, func(a, b UntargetedName) int { return strings.Compare(a.Name, b.Name) })
-	return out, nil
+	return out
+}
+
+// ignoredNames reads the ignored names, by name.
+func (s *Service) ignoredNames(ctx context.Context) (map[string]UntargetedName, error) {
+	rows, err := s.DB.R.QueryContext(ctx, "SELECT name, ignored_by, ignored_at FROM ignored_names")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]UntargetedName{}
+	for rows.Next() {
+		var u UntargetedName
+		if err := rows.Scan(&u.Name, &u.IgnoredBy, &u.IgnoredAt); err != nil {
+			return nil, err
+		}
+		out[u.Name] = u
+	}
+	return out, rows.Err()
+}
+
+// IgnoreNames marks names as needing no target, so they leave the names
+// without a target of every watch that covers them. Only a name that is
+// listed there now is taken; the names newly ignored are returned.
+func (s *Service) IgnoreNames(ctx context.Context, names []string, user string) ([]string, error) {
+	ds, err := s.Domains(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.Untargeted(ctx, ds...)
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]bool{}
+	for _, u := range all {
+		if !u.Ignored {
+			listed[u.Name] = true
+		}
+	}
+	now := s.now().Unix()
+	var done []string
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if !listed[n] {
+			continue
+		}
+		listed[n] = false
+		if _, err := s.DB.W.ExecContext(ctx, "INSERT OR IGNORE INTO ignored_names(name, ignored_by, ignored_at) VALUES(?,?,?)", n, user, now); err != nil {
+			return done, err
+		}
+		done = append(done, n)
+	}
+	return done, nil
+}
+
+// RestoreNames makes ignored names count again; the names that were
+// ignored are returned.
+func (s *Service) RestoreNames(ctx context.Context, names []string) ([]string, error) {
+	var done []string
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		res, err := s.DB.W.ExecContext(ctx, "DELETE FROM ignored_names WHERE name = ?", n)
+		if err != nil {
+			return done, err
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			done = append(done, n)
+		}
+	}
+	return done, nil
 }
 
 // TargetNames are the names of an issuance that can become targets: those
