@@ -422,6 +422,20 @@ func handshakeWith(ctx context.Context, req Request, ip net.IP, cfg *tls.Config)
 // everything that follows, and runs the protocol's STARTTLS, so the caller
 // can start a handshake of its own. done closes the connection.
 func connect(ctx context.Context, req Request, ip net.IP) (conn net.Conn, done func(), err error) {
+	conn, done, err = dial(ctx, req, ip)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := startTLS(conn, req.Protocol); err != nil {
+		done()
+		return nil, nil, err
+	}
+	return conn, done, nil
+}
+
+// dial opens the TCP connection of connect: the request's timeout is the
+// deadline for everything that follows, and cancelling ctx ends it at once.
+func dial(ctx context.Context, req Request, ip net.IP) (conn net.Conn, done func(), err error) {
 	start := time.Now()
 	d := net.Dialer{Timeout: req.Timeout}
 	conn, err = d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(req.Port)))
@@ -430,12 +444,7 @@ func connect(ctx context.Context, req Request, ip net.IP) (conn net.Conn, done f
 	}
 	_ = conn.SetDeadline(start.Add(req.Timeout))
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
-	done = func() { stop(); _ = conn.Close() }
-	if err := startTLS(conn, req.Protocol); err != nil {
-		done()
-		return nil, nil, err
-	}
-	return conn, done, nil
+	return conn, func() { stop(); _ = conn.Close() }, nil
 }
 
 func probeOnce(ctx context.Context, req Request, ip net.IP) (Address, error) {
