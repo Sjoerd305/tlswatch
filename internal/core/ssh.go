@@ -127,7 +127,8 @@ func parseSSHPinLine(line string) (check.SSHKey, error) {
 }
 
 // sshTypeOfLabel turns the key type as ssh-keygen -l prints it into the
-// type of the key; "" for one it cannot tell (ECDSA has three).
+// type of the key; "" for one it cannot tell (ECDSA has three). The type
+// itself, as SSHPinLines writes it for the other kinds, is taken as is.
 func sshTypeOfLabel(l string) string {
 	switch strings.ToUpper(l) {
 	case "ED25519":
@@ -137,7 +138,34 @@ func sshTypeOfLabel(l string) string {
 	case "DSA":
 		return "ssh-dss"
 	}
+	if l = strings.ToLower(l); len(l) <= 64 && check.ValidSSHPattern(l) && !strings.Contains(l, "*") &&
+		(strings.HasPrefix(l, "ssh-") || strings.HasPrefix(l, "ecdsa-") || strings.HasPrefix(l, "sk-")) {
+		return l
+	}
 	return ""
+}
+
+// SSHPinLines writes pinned host keys one per line as ParseSSHPin reads
+// them back: the fingerprint followed by the key type, in the way
+// ssh-keygen -l prints it where that names the type.
+func SSHPinLines(keys []check.SSHKey) []string {
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		l := k.Fingerprint
+		switch k.Type {
+		case "":
+		case "ssh-ed25519":
+			l += " (ED25519)"
+		case "ssh-rsa":
+			l += " (RSA)"
+		case "ssh-dss":
+			l += " (DSA)"
+		default:
+			l += " (" + k.Type + ")"
+		}
+		lines = append(lines, l)
+	}
+	return lines
 }
 
 // SSHObservation is what one address of an SSH target answered, stored as

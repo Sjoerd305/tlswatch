@@ -304,3 +304,78 @@ func TestSSHTargetNeedsANodeThatCan(t *testing.T) {
 		t.Fatalf("a node with the job kind: %v", err)
 	}
 }
+
+// An SSH target exports with its own list and a pin set by hand, without
+// certificate settings, and imports again unchanged; a learned pin is
+// state and stays out.
+func TestSSHExportImport(t *testing.T) {
+	e := newEnv(t)
+	pin, err := ParseSSHPin(sshEdA.Fingerprint + " (ED25519)\n" + sshRSA.Fingerprint + " (ecdsa-sha2-nistp256)")
+	if err != nil || pin[1].Type != "ecdsa-sha2-nistp256" {
+		t.Fatalf("pin: %+v %v", pin, err)
+	}
+	own := []string{"hmac-sha1*"}
+	valid := func(t *Target) {
+		if errs := t.Validate(e.svc.CurrentSettings(e.ctx)); len(errs) != 0 {
+			e.t.Fatal(errs)
+		}
+	}
+	manual := e.sshTarget(func(t *Target) { t.SetSSHPin, t.SSHDisallowed = &pin, &own; valid(t) })
+	learned := e.sshTarget(func(t *Target) { t.Name, t.Host = "Git", "git.example.nl"; valid(t) })
+	e.applySSH(learned.ID, sshResult(sshServed("192.0.2.9", sshModern, sshEdB)))
+	doc, err := e.svc.Export(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(doc)
+	for _, want := range []string{"protocol: ssh", "- " + sshEdA.Fingerprint + " (ED25519)", "(ecdsa-sha2-nistp256)", "ssh_disallowed: [hmac-sha1*]"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the export lacks %q:\n%s", want, text)
+		}
+	}
+	for _, not := range []string{"skip_config_test", "server_name", "trust:", sshEdB.Fingerprint, "port:"} {
+		if strings.Contains(text, not) {
+			t.Errorf("the export of SSH targets holds %q:\n%s", not, text)
+		}
+	}
+	plan, err := e.svc.PlanImport(e.ctx, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, op := range planOps(plan) {
+		if op != ImportUnchanged {
+			t.Errorf("%s: %s after a round trip", label, op)
+		}
+	}
+
+	// A file that pins the learned target changes it; the one without pin
+	// and without list keeps its pin and returns to the setting's list.
+	doc2 := "version: 1\ntargets:\n  - host: bastion.example.nl\n    name: Bastion\n    protocol: ssh\n" +
+		"  - host: git.example.nl\n    name: Git\n    protocol: ssh\n    ssh_pin:\n      - " + sshEdA.Fingerprint + "\n    ssh_disallowed: []\n"
+	if plan, err = e.svc.PlanImport(e.ctx, []byte(doc2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ApplyImport(e.ctx, plan, false, "importer"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.svc.Target(e.ctx, manual.ID)
+	if len(got.SSHPinned) != 2 || got.PinSource != PinManual || got.PinBy != "test" || got.SSHDisallowed != nil {
+		t.Fatalf("an import without pin: %+v %q %q, list %v", got.SSHPinned, got.PinSource, got.PinBy, got.SSHDisallowed)
+	}
+	got, _ = e.svc.Target(e.ctx, learned.ID)
+	if len(got.SSHPinned) != 1 || got.SSHPinned[0].Fingerprint != sshEdA.Fingerprint || got.PinSource != PinManual || got.PinBy != "importer" ||
+		got.SSHDisallowed == nil || len(*got.SSHDisallowed) != 0 {
+		t.Fatalf("imported pin: %+v %q %q, list %v", got.SSHPinned, got.PinSource, got.PinBy, got.SSHDisallowed)
+	}
+
+	for body, want := range map[string]string{
+		"  - host: x.example.nl\n    ssh_pin: [\"" + sshEdA.Fingerprint + "\"]\n":      "ssh_pin is only for protocol ssh",
+		"  - host: x.example.nl\n    ssh_disallowed: [none]\n":                         "ssh_disallowed is only for protocol ssh",
+		"  - host: x.example.nl\n    protocol: ssh\n    ssh_pin: [nope]\n":             "ssh_pin: A pinned host key is",
+		"  - host: x.example.nl\n    protocol: ssh\n    ssh_disallowed: [\"aes[1\"]\n": "is not an algorithm name",
+	} {
+		if _, err := e.svc.PlanImport(e.ctx, []byte("version: 1\ntargets:\n"+body)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", body, err, want)
+		}
+	}
+}

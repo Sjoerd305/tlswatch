@@ -254,3 +254,69 @@ func TestSSHTestWithoutSaving(t *testing.T) {
 		t.Errorf("a served key other than the entered pin is not reported: %s", rec.Body.String())
 	}
 }
+
+// sshAPITarget is what the tests read of a target from the API.
+type sshAPITarget struct {
+	ID            int64       `json:"id"`
+	Port          int         `json:"port"`
+	ServerName    string      `json:"server_name"`
+	Trust         string      `json:"trust"`
+	WarnDays      *int        `json:"warn_days"`
+	Status        string      `json:"status"`
+	Fingerprint   string      `json:"fingerprint"`
+	Grade         string      `json:"grade"`
+	PinSource     string      `json:"pin_source"`
+	SSHKeys       []apiSSHKey `json:"ssh_host_keys"`
+	SSHPinned     []apiSSHKey `json:"ssh_pinned_host_keys"`
+	SSHAlgorithms apiSSHAlgs  `json:"ssh_algorithms"`
+	SSHDisallowed *[]string   `json:"ssh_disallowed"`
+	SSHOffending  []string    `json:"ssh_disallowed_offered"`
+}
+
+// The API adds and changes an SSH target with its pin and own list, and
+// shows the keys and algorithms of the last check.
+func TestAPISSHTarget(t *testing.T) {
+	hs := newHarness(t)
+	tok := hs.apiToken(authz.Operator, authz.Operator)
+	rec := hs.api(tok, "POST", "/api/v2/targets", `{"host":"bastion.example.nl","protocol":"ssh","trust":"self-signed","warn_days":20,
+		"ssh_pinned_host_keys":["`+webEdA.Fingerprint+` (ED25519)"],"ssh_disallowed":["*-CBC","hmac-sha1*"]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	tg := decodeJSON[sshAPITarget](t, rec)
+	if tg.Port != 22 || tg.ServerName != "" || tg.Trust != "system" || tg.WarnDays != nil || tg.PinSource != "manual" ||
+		len(tg.SSHPinned) != 1 || tg.SSHPinned[0].Type != "ssh-ed25519" || tg.SSHDisallowed == nil || strings.Join(*tg.SSHDisallowed, ",") != "*-cbc,hmac-sha1*" ||
+		tg.SSHKeys == nil || tg.SSHAlgorithms.Ciphers == nil || tg.SSHOffending == nil {
+		t.Fatalf("created: %+v", tg)
+	}
+	path := fmt.Sprintf("/api/v2/targets/%d", tg.ID)
+	hs.applySSH(tg.ID, webSSHResult(probe.SSHAlgorithms{KeyExchange: []string{"curve25519-sha256"}, HostKey: []string{"ssh-ed25519"},
+		Ciphers: []string{"aes256-ctr", "aes128-cbc"}, MACs: []string{"hmac-sha2-256"}}, webEdB, webRSA))
+	tg = decodeJSON[sshAPITarget](t, hs.api(tok, "GET", path, ""))
+	if tg.Status != "warning" || len(tg.SSHKeys) != 2 || tg.SSHKeys[1].Bits != 3072 || strings.Join(tg.SSHOffending, ",") != "aes128-cbc" ||
+		strings.Join(tg.SSHAlgorithms.Ciphers, ",") != "aes256-ctr,aes128-cbc" || tg.Fingerprint != "" || tg.Grade != "" {
+		t.Fatalf("after a check: %+v", tg)
+	}
+	// null follows the setting and learns the keys again.
+	rec = hs.api(tok, "PATCH", path, `{"ssh_disallowed":null,"ssh_pinned_host_keys":null}`)
+	if tg = decodeJSON[sshAPITarget](t, rec); rec.Code != http.StatusOK || tg.SSHDisallowed != nil || len(tg.SSHPinned) != 0 || tg.PinSource != "" {
+		t.Fatalf("null: %d %+v", rec.Code, tg)
+	}
+	for body, field := range map[string]string{
+		`{"ssh_pinned_host_keys":["nope"]}`: "ssh_pinned_host_keys",
+		`{"ssh_disallowed":["aes[1"]}`:      "ssh_disallowed",
+	} {
+		if rec := hs.api(tok, "PATCH", path, body); rec.Code != http.StatusBadRequest || decodeJSON[apiErrorBody](t, rec).Error.Fields[field] == "" {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	// On a certificate target the fields are refused, and read as empty.
+	rec = hs.api(tok, "POST", "/api/v2/targets", `{"host":"web.example.nl","ssh_disallowed":["none"],"ssh_pinned_host_keys":["`+webEdA.Fingerprint+`"]}`)
+	if f := decodeJSON[apiErrorBody](t, rec).Error.Fields; rec.Code != http.StatusBadRequest || f["ssh_disallowed"] == "" || f["ssh_pinned_host_keys"] == "" {
+		t.Fatalf("SSH fields on a tls target: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = hs.api(tok, "POST", "/api/v2/targets", `{"host":"web.example.nl"}`)
+	if !strings.Contains(rec.Body.String(), `"ssh_host_keys":[],"ssh_pinned_host_keys":[],"ssh_algorithms":{"key_exchange":[],"host_key":[],"ciphers":[],"macs":[]},"ssh_disallowed":null,"ssh_disallowed_offered":[]`) {
+		t.Fatalf("a tls target: %s", rec.Body.String())
+	}
+}

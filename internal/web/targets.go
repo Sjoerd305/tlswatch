@@ -631,20 +631,7 @@ func formFromTarget(t core.Target) targetForm {
 // the fingerprint followed by the key type as ssh-keygen -l prints it, so
 // the text reads back as the same pin.
 func sshPinText(keys []check.SSHKey) string {
-	lines := make([]string, 0, len(keys))
-	for _, k := range keys {
-		l := k.Fingerprint
-		switch k.Type {
-		case "ssh-ed25519":
-			l += " (ED25519)"
-		case "ssh-rsa":
-			l += " (RSA)"
-		case "ssh-dss":
-			l += " (DSA)"
-		}
-		lines = append(lines, l)
-	}
-	return strings.Join(lines, "\n")
+	return strings.Join(core.SSHPinLines(keys), "\n")
 }
 
 func (s *Server) targetNew(w http.ResponseWriter, r *http.Request) {
