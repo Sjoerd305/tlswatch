@@ -311,6 +311,16 @@ func (f *fakeNodes) Probe(_ context.Context, _ int64, req probe.Request) (probe.
 		Addresses: []probe.Address{{IP: "10.0.0.1", ErrorKind: probe.ErrConnect, Error: "refused"}}}, nil
 }
 
+func (f *fakeNodes) ProbeSSH(_ context.Context, _ int64, req probe.Request) (probe.SSHResult, error) {
+	if !f.online.Load() {
+		return probe.SSHResult{}, core.ErrNodeOffline
+	}
+	f.calls.Add(1)
+	return probe.SSHResult{Host: req.Host, Port: req.Port, StartedAt: time.Now(),
+		Addresses: []probe.SSHAddress{{IP: "10.0.0.1", OK: true, KeysChecked: true,
+			HostKeys: []probe.SSHHostKey{{Type: "ssh-ed25519", Fingerprint: "SHA256:node"}}}}}, nil
+}
+
 func (f *fakeNodes) FetchCRL(context.Context, int64, string) ([]byte, error) {
 	return nil, errors.New("no CRL here")
 }
@@ -379,5 +389,55 @@ func TestNodeTargetsHeldWhileOffline(t *testing.T) {
 	_ = c.DB.R.QueryRow("SELECT COALESCE(node_id, 0) FROM observations WHERE target_id = ?", tid).Scan(&nodeOf)
 	if nodeOf != id {
 		t.Fatalf("observation node %d, want %d", nodeOf, id)
+	}
+}
+
+// An SSH target runs on the same schedule with the SSH probe, on this
+// server or on its node, and never with the TLS probe.
+func TestSSHTargetsUseTheSSHProbe(t *testing.T) {
+	s, c, tlsCalls := setup(t, 0)
+	ctx := context.Background()
+	var sshCalls atomic.Int64
+	s.ProbeSSH = func(_ context.Context, req probe.Request) probe.SSHResult {
+		sshCalls.Add(1)
+		if req.Protocol != probe.SSH || req.Legacy {
+			t.Errorf("request %+v", req)
+		}
+		return probe.SSHResult{Host: req.Host, Port: req.Port, StartedAt: time.Now(),
+			Addresses: []probe.SSHAddress{{IP: "192.0.2.7", OK: true, KeysChecked: true,
+				Algorithms: probe.SSHAlgorithms{Ciphers: []string{"aes256-ctr"}},
+				HostKeys:   []probe.SSHHostKey{{Type: "ssh-ed25519", Fingerprint: "SHA256:local"}}}}}
+	}
+	nodes := &fakeNodes{}
+	nodes.online.Store(true)
+	s.Nodes = nodes
+	nid, _, err := c.CreateNode(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DB.W.Exec("UPDATE nodes SET state = 'confirmed', name = 'dc1', facts = '{\"kinds\":[\"ssh\"]}' WHERE id = ?", nid); err != nil {
+		t.Fatal(err)
+	}
+	save := func(host string, node int64) int64 {
+		id, err := c.SaveTarget(ctx, core.Target{Name: host, Host: host, Port: 22, Protocol: probe.SSH, Trust: probe.TrustSystem,
+			AllAddresses: true, AllChannels: true, Enabled: true, NodeID: node}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	local, remote := save("bastion.example.org", 0), save("inside.example.org", nid)
+	s.init()
+	for id, want := range map[int64]string{local: "SHA256:local", remote: "SHA256:node"} {
+		tg, err := s.CheckNow(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tg.Status != core.StatusHealthy || len(tg.SSHPinned) != 1 || tg.SSHPinned[0].Fingerprint != want {
+			t.Errorf("target %d: status %s, pin %+v, want %s", id, tg.Status, tg.SSHPinned, want)
+		}
+	}
+	if sshCalls.Load() != 1 || nodes.calls.Load() != 1 || atomic.LoadInt64(tlsCalls) != 0 {
+		t.Errorf("ssh probes %d, node probes %d, tls probes %d", sshCalls.Load(), nodes.calls.Load(), atomic.LoadInt64(tlsCalls))
 	}
 }

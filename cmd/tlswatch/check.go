@@ -145,6 +145,9 @@ func parseCheck(args []string, stderr io.Writer) (checkRun, error) {
 		return checkRun{}, errUsage
 	}
 	proto, err := probe.ParseProtocol(*protocol)
+	if err == nil && proto == probe.SSH {
+		err = errors.New("check reads certificates; an SSH endpoint is checked as a target of the server")
+	}
 	if err != nil {
 		return checkRun{}, err
 	}

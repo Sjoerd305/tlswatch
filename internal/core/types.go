@@ -176,8 +176,41 @@ type Target struct {
 	PQ         string
 	ConfigTest []check.AddressGrade
 
+	// The state of an SSH target (Protocol probe.SSH), which has none of
+	// the certificate fields above. SSHPinned is the host key set it must
+	// serve, with PinSource, PinBy and PinnedAt saying where it came from;
+	// SSHKeys the set the last check read and SSHAlgorithms what the
+	// server offered then.
+	SSHPinned     []check.SSHKey
+	SSHKeys       []check.SSHKey
+	SSHAlgorithms probe.SSHAlgorithms
+	// SSHDisallowed is the target's own disallowed list; nil follows
+	// Settings › Defaults.
+	SSHDisallowed *[]string
+	// SetSSHPin, when not nil, sets the pinned host keys by hand on save;
+	// an empty set clears the pin so the next check learns it again.
+	SetSSHPin *[]check.SSHKey
+
 	// Joined for display.
 	Cert *Certificate
+}
+
+// IsSSH reports whether the target is an SSH endpoint: its host keys and
+// offered algorithms are watched, not a certificate.
+func (t Target) IsSSH() bool { return t.Protocol == probe.SSH }
+
+// SSHDisallowedList is the disallowed list in force for the target.
+func (t Target) SSHDisallowedList(d config.Defaults) []string {
+	if t.SSHDisallowed != nil {
+		return *t.SSHDisallowed
+	}
+	return d.SSHDisallowed
+}
+
+// SSHOffending lists the algorithms the server offered at the last check
+// that the list in force disallows.
+func (t Target) SSHOffending(d config.Defaults) []string {
+	return check.SSHOffending(t.SSHDisallowedList(d), t.SSHAlgorithms)
 }
 
 // GradeClass is the status colour of the target's grade.

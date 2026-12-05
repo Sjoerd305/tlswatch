@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -68,11 +69,14 @@ type Observation struct {
 	DurationMS  int64
 	OCSP        string // the stapled OCSP response's status, "" for none
 	Group       string // the key exchange group negotiated, "" when unknown
+	// SSH is what the address of an SSH target answered; nil for a TLS
+	// target and for an address that did not answer.
+	SSH *SSHObservation
 }
 
 // LastCheck returns the observations of a target's most recent check.
 func (s *Service) LastCheck(ctx context.Context, targetID int64) ([]Observation, error) {
-	rows, err := s.DB.R.QueryContext(ctx, `SELECT id, check_id, address, checked_at, status, tls_version, cipher, leaf_fp, chain, verified, verify_error, error, duration_ms, ocsp, kex_group
+	rows, err := s.DB.R.QueryContext(ctx, `SELECT id, check_id, address, checked_at, status, tls_version, cipher, leaf_fp, chain, verified, verify_error, error, duration_ms, ocsp, kex_group, ssh
 		FROM observations WHERE target_id = ?1 AND check_id = (SELECT last_check_id FROM targets WHERE id = ?1) ORDER BY id`, targetID)
 	if err != nil {
 		return nil, err
@@ -81,11 +85,17 @@ func (s *Service) LastCheck(ctx context.Context, targetID int64) ([]Observation,
 	var out []Observation
 	for rows.Next() {
 		var o Observation
-		var chain string
-		if err := rows.Scan(&o.ID, &o.CheckID, &o.Address, &o.CheckedAt, &o.Status, &o.TLSVersion, &o.Cipher, &o.LeafFP, &chain, &o.Verified, &o.VerifyError, &o.Error, &o.DurationMS, &o.OCSP, &o.Group); err != nil {
+		var chain, sshDetail string
+		if err := rows.Scan(&o.ID, &o.CheckID, &o.Address, &o.CheckedAt, &o.Status, &o.TLSVersion, &o.Cipher, &o.LeafFP, &chain, &o.Verified, &o.VerifyError, &o.Error, &o.DurationMS, &o.OCSP, &o.Group, &sshDetail); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(chain), &o.Chain)
+		if sshDetail != "" {
+			o.SSH = &SSHObservation{}
+			if err := json.Unmarshal([]byte(sshDetail), o.SSH); err != nil {
+				return nil, fmt.Errorf("observation %d: ssh: %w", o.ID, err)
+			}
+		}
 		out = append(out, o)
 	}
 	return out, rows.Err()

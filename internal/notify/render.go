@@ -110,6 +110,12 @@ func phrase(a AlertData) string {
 		return "certificate issued against the CAA record"
 	case "unknown_endpoint":
 		return "found by discovery, not in the inventory"
+	case "host_key_changed":
+		return "SSH host key changed"
+	case "disallowed_algorithm":
+		return "offers a disallowed SSH algorithm"
+	case "host_key_unread":
+		return "SSH host key cannot be read"
 	}
 	return a.Kind
 }

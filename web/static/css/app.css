@@ -607,6 +607,13 @@ input[type="file"].input{padding:5px 8px;height:auto}
 .fgrid.trust:has(input[value="bundle"]:checked)>.bundle-field{display:flex}
 .form>.pin-field{display:none}
 .form:has(input[name="trust_mode"][value="self-signed"]:checked)>.pin-field{display:flex}
+/* An SSH target has no certificate: its form shows the host key fields in place of trust and thresholds. */
+.form .ssh-only,.form:has(select[name="protocol"] option[value="ssh"]:checked) .tls-only,.form:has(select[name="protocol"] option[value="ssh"]:checked)>.pin-field{display:none}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .ssh-only{display:revert}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .field.ssh-only{display:flex}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .fgrid.ssh-only{display:grid}
+.fgrid.ssh-list>.own-list{display:none}
+.fgrid.ssh-list:has(option[value="own"]:checked)>.own-list{display:flex}
 
 /* ---------- Sign in ---------- */
 .login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 16px;flex-grow:1}

@@ -11,6 +11,7 @@ tlswatch watches the TLS certificates that are actually served on your hostnames
 
 - Any port, implicit TLS or STARTTLS (SMTP, IMAP, POP3, FTP, PostgreSQL).
 - Every address behind a name is probed, so the one stale node behind a load balancer is caught.
+- SSH servers too, when you add them: host keys are pinned and a change is reported, and the algorithms a server offers are held against a list of disallowed ones. The probe stops before authentication.
 - System store, private CA bundles, or pinned self-signed certificates.
 - Let's Encrypt and other ACME renewals are recognised and not alerted.
 - A daily test for SSL 3.0 and TLS 1.0 and 1.1, which a server on TLS 1.3 can still accept unnoticed, for export-grade, NULL, anonymous, DES, RC4, 3DES, RSA key exchange and CBC suites, and for the size of the Diffie-Hellman group, summed up in a configuration grade A to F per target with its reasons; switchable per target.

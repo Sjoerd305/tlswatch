@@ -29,6 +29,8 @@
         <div class="field"><label class="label" for="wk">Concurrent probes</label><input id="wk" name="workers" class="input mono" value="{{$x.Workers}}" inputmode="numeric"{{if $s.Locked "workers"}} readonly{{end}}>{{if $s.Locked "workers"}}{{template "env-note" (index $s.Env "workers")}}{{end}}</div>
         <div class="field"><label class="label" for="rt">History retention, days</label><input id="rt" name="retention_days" class="input mono" value="{{$x.RetentionDays}}" inputmode="numeric"{{if $s.Locked "retention_days"}} readonly{{end}}>{{if $s.Locked "retention_days"}}{{template "env-note" (index $s.Env "retention_days")}}{{end}}</div>
       </div>
+      <p class="form-sec">SSH targets</p>
+      <div class="field"><label class="label" for="sd">Disallowed algorithms</label><textarea id="sd" name="ssh_disallowed" class="input mono" rows="5" spellcheck="false">{{join $x.SSHDisallowed "\n"}}</textarea><span class="help">One per line, for key exchange, host key, cipher and MAC alike; * stands for any characters. A server offering one opens a finding.</span></div>
       <p class="form-sec">Reminders while a finding stays open</p>
       <div class="fgrid c4">
         <div class="field"><label class="label" for="rw">Warning</label>{{template "remind-default" (dict "Name" "remind_warn_s" "ID" "rw" "Value" $x.RemindWarnS "Min" 86400)}}</div>

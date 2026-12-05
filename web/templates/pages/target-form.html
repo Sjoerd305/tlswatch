@@ -26,13 +26,27 @@
     {{- end}}
     <div class="fgrid c2">
       <div class="field"><label class="label" for="name">Name</label><input id="name" name="name" class="input{{if $e.name}} invalid{{end}}" value="{{$t.Name}}" placeholder="defaults to the host" maxlength="120"{{if and $f.CopiedFrom (not $t.Name)}} autofocus{{end}}>{{template "err" $e.name}}</div>
-      <div class="field"><label class="label" for="servername">Server name, SNI</label><input id="servername" name="servername" class="input mono{{if $e.servername}} invalid{{end}}" value="{{$t.ServerName}}" spellcheck="false" placeholder="defaults to a DNS host"><span class="help">Sent in the handshake, checked against the certificate. Empty for a plain IP target.</span>{{template "err" $e.servername}}</div>
+      <div class="field tls-only"><label class="label" for="servername">Server name, SNI</label><input id="servername" name="servername" class="input mono{{if $e.servername}} invalid{{end}}" value="{{$t.ServerName}}" spellcheck="false" placeholder="defaults to a DNS host"><span class="help">Sent in the handshake, checked against the certificate. Empty for a plain IP target.</span>{{template "err" $e.servername}}</div>
     </div>
 
     {{template "target-trust-fields" (dict "P" $p "F" $f)}}
     <div class="field pin-field"><label class="label" for="pin">Pinned certificate</label>
       <textarea id="pin" name="pin" class="input mono{{if $e.pin}} invalid{{end}}" rows="2" spellcheck="false" placeholder="learned on the first check">{{$f.Pin}}</textarea>
       <span class="help">SHA-256 fingerprint or PEM. Set it to take the baseline from you, not from the first check{{if $t.NodeID}} by the node{{end}}; empty it to learn it again.</span>{{template "err" $e.pin}}</div>
+    <p class="form-sec ssh-only">Host keys and algorithms</p>
+    <div class="field ssh-only"><label class="label" for="sshpin">Pinned host keys</label>
+      <textarea id="sshpin" name="ssh_pin" class="input mono{{if $e.ssh_pin}} invalid{{end}}" rows="3" spellcheck="false" placeholder="learned on the first check">{{$f.SSHPin}}</textarea>
+      <span class="help">One per line: a SHA256 fingerprint or a public key. Set them to take the baseline from you, not from the first check{{if $t.NodeID}} by the node{{end}}; empty the field to learn them again.</span>{{template "err" $e.ssh_pin}}</div>
+    <div class="fgrid c2 ssh-only ssh-list">
+      <div class="field"><label class="label" for="sshmode">Disallowed algorithms</label>
+        <select id="sshmode" name="ssh_disallowed_mode" class="input">
+          <option value="default"{{if not $f.SSHOwn}} selected{{end}}>Settings › Defaults ({{len $d.SSHDisallowed}})</option>
+          <option value="own"{{if $f.SSHOwn}} selected{{end}}>This target's own list</option>
+        </select></div>
+      <div class="field own-list"><label class="label" for="sshlist">Own list</label>
+        <textarea id="sshlist" name="ssh_disallowed" class="input mono{{if $e.ssh_disallowed}} invalid{{end}}" rows="4" spellcheck="false">{{$f.SSHList}}</textarea>
+        <span class="help">One per line; * stands for any characters. Empty allows everything.</span>{{template "err" $e.ssh_disallowed}}</div>
+    </div>
     {{template "target-schedule-fields" (dict "P" $p "F" $f)}}
     {{template "target-org-fields" (dict "P" $p "F" $f)}}
     <div class="form-foot">

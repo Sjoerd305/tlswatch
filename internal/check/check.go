@@ -71,10 +71,18 @@ const (
 	// the endpoint as address:port. Acknowledging it resolves it, and the
 	// endpoint is not reported again by that schedule.
 	UnknownEndpoint Kind = "unknown_endpoint"
+	// The kinds of an SSH target (see EvaluateSSH). HostKeyChanged: the
+	// host keys differ from the pinned set; acknowledging it takes the new
+	// set as the pin. DisallowedAlgorithm: the server offers an algorithm
+	// on the disallowed list. HostKeyUnread: the server offers a host key
+	// type whose key this version cannot read.
+	HostKeyChanged      Kind = "host_key_changed"
+	DisallowedAlgorithm Kind = "disallowed_algorithm"
+	HostKeyUnread       Kind = "host_key_unread"
 )
 
 // Kinds lists every kind, for filters.
-var Kinds = []Kind{Expiring, RenewalOverdue, DistrustedCA, Revoked, RevocationUnknown, MustStaple, Expired, NotYetValid, ChainUntrusted, SelfSigned, HostnameMismatch, AlternateCertificate, DefaultCertificate, WeakSignature, LegacyProtocol, WeakConfiguration, CertificateChanged, IssuerChanged, GradeChanged, Inconsistent, TLSUnavailable, Unreachable, DNSFailed, NodeOffline, UnexpectedCertificate, CTSourceFailed, CertificateIssued, CAAViolation, CAAChanged, UnknownEndpoint}
+var Kinds = []Kind{Expiring, RenewalOverdue, DistrustedCA, Revoked, RevocationUnknown, MustStaple, Expired, NotYetValid, ChainUntrusted, SelfSigned, HostnameMismatch, AlternateCertificate, DefaultCertificate, WeakSignature, LegacyProtocol, WeakConfiguration, CertificateChanged, IssuerChanged, GradeChanged, Inconsistent, TLSUnavailable, Unreachable, DNSFailed, NodeOffline, UnexpectedCertificate, CTSourceFailed, CertificateIssued, CAAViolation, CAAChanged, UnknownEndpoint, HostKeyChanged, DisallowedAlgorithm, HostKeyUnread}
 
 // Label is the human name of a kind.
 func (k Kind) Label() string {
@@ -129,6 +137,12 @@ func (k Kind) Label() string {
 		return "CAA changed"
 	case UnknownEndpoint:
 		return "Endpoint not in inventory"
+	case HostKeyChanged:
+		return "Host key changed"
+	case DisallowedAlgorithm:
+		return "Disallowed algorithm"
+	case HostKeyUnread:
+		return "Host key unread"
 	}
 	s := string(k)
 	if s == "" {
@@ -188,13 +202,19 @@ func (k Kind) Short() string {
 		return "caa"
 	case UnknownEndpoint:
 		return "not listed"
+	case HostKeyChanged:
+		return "host key"
+	case DisallowedAlgorithm:
+		return "algorithm"
+	case HostKeyUnread:
+		return "unread key"
 	}
 	return string(k)
 }
 
 // AckResolves reports whether acknowledging a finding of this kind resolves it.
 func (k Kind) AckResolves() bool {
-	return k == CertificateChanged || k == IssuerChanged || k == UnexpectedCertificate || k == CAAViolation || k == UnknownEndpoint
+	return k == CertificateChanged || k == IssuerChanged || k == UnexpectedCertificate || k == CAAViolation || k == UnknownEndpoint || k == HostKeyChanged
 }
 
 // Silent reports whether a finding of the kind is never alerted, whatever

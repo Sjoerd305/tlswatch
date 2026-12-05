@@ -277,6 +277,13 @@ func (s *Service) Acknowledge(ctx context.Context, id int64, user string, until 
 				return f, err
 			}
 		}
+		if f.Kind == check.HostKeyChanged {
+			// The set the last check read is the one the finding is about.
+			if _, err := tx.ExecContext(ctx, "UPDATE targets SET ssh_pinned = ssh_keys, pin_source = ?, pin_by = ?, pinned_at = ? WHERE id = ? AND protocol = ? AND ssh_keys != ''",
+				PinAccepted, user, now, f.TargetID, string(probe.SSH)); err != nil {
+				return f, err
+			}
+		}
 	}
 	// Only while still open: a check may have resolved it since it was
 	// read, and an acknowledgement must not reopen it.
