@@ -91,6 +91,7 @@ type job struct {
 type outcome struct {
 	res  probe.Result
 	scan probe.ScanResult
+	ssh  probe.SSHResult
 	crl  []byte
 	err  error
 }
@@ -243,6 +244,30 @@ func (d *Dispatcher) Probe(ctx context.Context, nodeID int64, req probe.Request)
 	return o.res, o.err
 }
 
+// ProbeSSH runs the probe of an SSH target on a node, as Probe runs a TLS
+// probe. A node too old for the job is refused before anything is queued.
+func (d *Dispatcher) ProbeSSH(ctx context.Context, nodeID int64, req probe.Request) (probe.SSHResult, error) {
+	d.init()
+	if !d.Online(nodeID) {
+		return probe.SSHResult{}, core.ErrNodeOffline
+	}
+	d.mu.Lock()
+	n := d.state(nodeID).meta
+	d.mu.Unlock()
+	if !n.CanSSH() {
+		return probe.SSHResult{}, core.ErrNodeNoSSH
+	}
+	started := d.now()
+	j := &job{id: newID(), node: nodeID, req: req, done: make(chan outcome, 1)}
+	j.wire = Job{ID: j.id, Kind: KindSSH, SSH: NewSSHJob(req)}
+	j.timeout = j.wire.SSH.Timeout()
+	o := d.run(ctx, j)
+	if o.err == nil && o.ssh.StartedAt.IsZero() {
+		o.ssh.StartedAt = started
+	}
+	return o.ssh, o.err
+}
+
 // Scan runs one chunk of a discovery scan on a node, as Probe runs a
 // probe: queued for the node's next poll, given up when the node goes
 // offline or does not answer within the chunk's timeout.
@@ -372,7 +397,7 @@ func (d *Dispatcher) complete(nodeID int64, id string, res Result) {
 		d.mu.Unlock()
 		return
 	}
-	req, leasedAt, scan, isCRL := j.req, j.leasedAt, j.wire.Scan, j.wire.CRL != nil
+	req, leasedAt, scan, isCRL, isSSH := j.req, j.leasedAt, j.wire.Scan, j.wire.CRL != nil, j.wire.SSH != nil
 	d.mu.Unlock()
 	// The certificates are parsed outside the lock: a result is up to a
 	// few megabytes of DER, and every poll waits on the lock.
@@ -384,6 +409,10 @@ func (d *Dispatcher) complete(nodeID int64, id string, res Result) {
 		o.crl, o.err = res.CRL, nil
 		if len(res.CRL) > crl.MaxSize {
 			o.crl, o.err = nil, crl.ErrTooLarge
+		}
+	case isSSH:
+		if res.SSH != nil {
+			o.ssh, o.err = res.SSH.Decode(req, leasedAt)
 		}
 	case scan != nil && res.Scan != nil:
 		o.scan, o.err = res.Scan.Decode(*scan)

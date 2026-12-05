@@ -21,7 +21,8 @@ import (
 	"time"
 )
 
-// Protocol is how the TLS session is started on a connection.
+// Protocol is how the TLS session is started on a connection; SSH (see
+// ssh.go) is the one protocol without TLS, probed with ProbeSSH.
 type Protocol string
 
 const (
@@ -34,7 +35,7 @@ const (
 )
 
 // Protocols lists every supported protocol in display order.
-var Protocols = []Protocol{TLS, SMTP, IMAP, POP3, FTP, Postgres}
+var Protocols = []Protocol{TLS, SMTP, IMAP, POP3, FTP, Postgres, SSH}
 
 // DefaultPort returns the conventional port for p, 0 when unknown.
 func DefaultPort(p Protocol) int {
@@ -51,6 +52,8 @@ func DefaultPort(p Protocol) int {
 		return 21
 	case Postgres:
 		return 5432
+	case SSH:
+		return 22
 	}
 	return 0
 }

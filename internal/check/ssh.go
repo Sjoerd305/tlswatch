@@ -47,12 +47,54 @@ func ValidSSHPattern(p string) bool {
 	return err == nil
 }
 
+// SSHListMax is the most patterns a disallowed list holds.
+const SSHListMax = 100
+
+// ParseSSHList reads a disallowed list as a person writes it: patterns
+// separated by line ends, spaces or commas, in lower case, without
+// repeats. The result is never nil.
+func ParseSSHList(v string) []string {
+	list := []string{}
+	for _, p := range strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\r' || r == '\n' }) {
+		if !slices.Contains(list, p) {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+// SSHListError says what is wrong with a disallowed list, "" for nothing.
+func SSHListError(list []string) string {
+	if len(list) > SSHListMax {
+		return fmt.Sprintf("The disallowed SSH algorithms are limited to %d", SSHListMax)
+	}
+	for _, p := range list {
+		if !ValidSSHPattern(p) {
+			return fmt.Sprintf("Disallowed SSH algorithm %q is not an algorithm name; * stands for any characters", p)
+		}
+	}
+	return ""
+}
+
 // sshDisallowed reports whether name matches a pattern of the list.
 func sshDisallowed(list []string, name string) bool {
 	return slices.ContainsFunc(list, func(p string) bool {
 		ok, err := path.Match(p, name)
 		return ok && err == nil
 	})
+}
+
+// SSHOffending lists the offered algorithms the list disallows.
+func SSHOffending(list []string, offered probe.SSHAlgorithms) []string {
+	var bad []string
+	for _, names := range [][]string{offered.KeyExchange, offered.HostKey, offered.Ciphers, offered.MACs} {
+		for _, n := range names {
+			if sshDisallowed(list, n) && !slices.Contains(bad, n) {
+				bad = append(bad, n)
+			}
+		}
+	}
+	return bad
 }
 
 // SSHTarget is the configuration the checks of an SSH target need.

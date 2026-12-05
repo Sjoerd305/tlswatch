@@ -20,11 +20,8 @@ import (
 
 // SSH is the protocol of an SSH target: no certificate chain, but the
 // server's host keys and the algorithms it offers. It is probed with
-// ProbeSSH, not Probe, and is not in Protocols until targets can hold it.
+// ProbeSSH, not Probe.
 const SSH Protocol = "ssh"
-
-// SSHDefaultPort is the conventional port of an SSH target.
-const SSHDefaultPort = 22
 
 // sshClientVersion is the identification string the probe sends.
 const sshClientVersion = "SSH-2.0-tlswatch"
@@ -106,7 +103,7 @@ func ProbeSSH(ctx context.Context, req Request) SSHResult {
 		req.Timeout = defaultTimeout
 	}
 	if req.Port == 0 {
-		req.Port = SSHDefaultPort
+		req.Port = DefaultPort(SSH)
 	}
 	req.Protocol = SSH
 	res := SSHResult{Host: req.Host, Port: req.Port, StartedAt: start}
@@ -572,4 +569,23 @@ func DescribeSSHKey(k ssh.PublicKey) SSHHostKey {
 		}
 	}
 	return key
+}
+
+// ParseSSHKey reads a public key as a .pub file holds it ("ssh-ed25519
+// AAAA… comment") and describes it.
+func ParseSSHKey(line string) (SSHHostKey, error) {
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		return SSHHostKey{}, err
+	}
+	return DescribeSSHKey(k), nil
+}
+
+// ParseSSHKeyBytes describes a public key in SSH wire format.
+func ParseSSHKeyBytes(b []byte) (SSHHostKey, error) {
+	k, err := ssh.ParsePublicKey(b)
+	if err != nil {
+		return SSHHostKey{}, err
+	}
+	return DescribeSSHKey(k), nil
 }

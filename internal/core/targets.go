@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/config"
 	"github.com/sjoerd305/tlswatch/internal/probe"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
@@ -27,7 +28,7 @@ const targetCols = `t.id, t.name, t.host, t.port, t.protocol, t.servername, t.tr
 	t.status, t.pinned_fp, t.pin_source, t.pin_by, t.pinned_at, t.current_fp, t.not_after, t.tls_version, t.address_count, t.last_check, t.last_error,
 	t.fail_streak, t.ok_streak, t.dns_fail_streak, t.dns_ok_streak, t.next_check, t.legacy_check, t.legacy_checked, t.legacy_accepted,
 	t.grade, t.grade_reasons, t.grade_rules, t.config_test, t.warn_pct, t.crit_pct, t.renewal_pct, t.pq,
-	COALESCE(t.node_id, 0), COALESCE(n.name, '')`
+	COALESCE(t.node_id, 0), COALESCE(n.name, ''), t.ssh_pinned, t.ssh_keys, t.ssh_algorithms, t.ssh_disallowed`
 
 const targetFrom = ` FROM targets t LEFT JOIN ca_bundles b ON b.id = t.bundle_id LEFT JOIN nodes n ON n.id = t.node_id `
 
@@ -36,15 +37,33 @@ func scanTarget(r interface{ Scan(...any) error }) (Target, error) {
 	var proto, trust, tags, legacy, reasons, configTest string
 	var legacyCheck bool
 	var warn, crit, interval, timeout, retries, debounce, rw, rc, warnPct, critPct, renewalPct sql.NullInt64
+	var sshPinned, sshKeys, sshAlgorithms string
+	var sshDisallowed sql.NullString
 	err := r.Scan(&t.ID, &t.Name, &t.Host, &t.Port, &proto, &t.ServerName, &trust, &t.BundleID, &t.BundleName,
 		&t.RenewalManaged, &t.RenewalSet, &t.ExpectedIssuer, &warn, &crit, &interval, &timeout, &retries, &debounce,
 		&rw, &rc, &t.AllAddresses, &t.AllChannels, &tags, &t.Notes, &t.Enabled, &t.CreatedAt, &t.CreatedBy, &t.UpdatedAt, &t.Revision,
 		&t.Status, &t.PinnedFP, &t.PinSource, &t.PinBy, &t.PinnedAt, &t.CurrentFP, &t.NotAfter, &t.TLSVersion, &t.AddressCount, &t.LastCheck, &t.LastError,
 		&t.FailStreak, &t.OkStreak, &t.DNSFail, &t.DNSOk, &t.NextCheck, &legacyCheck, &t.LegacyChecked, &legacy,
 		&t.Grade, &reasons, &t.GradeRules, &configTest, &warnPct, &critPct, &renewalPct, &t.PQ,
-		&t.NodeID, &t.NodeName)
+		&t.NodeID, &t.NodeName, &sshPinned, &sshKeys, &sshAlgorithms, &sshDisallowed)
 	if err != nil {
 		return t, err
+	}
+	for _, f := range []struct {
+		col  string
+		json string
+		into any
+	}{{"ssh_pinned", sshPinned, &t.SSHPinned}, {"ssh_keys", sshKeys, &t.SSHKeys}, {"ssh_algorithms", sshAlgorithms, &t.SSHAlgorithms}} {
+		if f.json == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(f.json), f.into); err != nil {
+			return t, fmt.Errorf("target %d: %s: %w", t.ID, f.col, err)
+		}
+	}
+	if sshDisallowed.Valid {
+		list := check.ParseSSHList(sshDisallowed.String)
+		t.SSHDisallowed = &list
 	}
 	t.Protocol, t.Trust = probe.Protocol(proto), probe.TrustMode(trust)
 	t.WarnDays, t.CritDays, t.IntervalS, t.TimeoutS = intPtr(warn), intPtr(crit), intPtr(interval), intPtr(timeout)
@@ -238,6 +257,21 @@ func (t *Target) Validate(st config.Settings) map[string]string {
 			errs["servername"] = "Enter a DNS name, or leave empty"
 		}
 	}
+	if t.IsSSH() {
+		// None of the certificate settings apply; stored at their neutral
+		// values, so an SSH target never carries a stale one.
+		t.ServerName, t.Trust, t.BundleID = "", probe.TrustSystem, 0
+		t.RenewalManaged, t.RenewalSet, t.ExpectedIssuer, t.SkipLegacy = false, false, "", true
+		t.WarnDays, t.CritDays, t.WarnPct, t.CritPct, t.RenewalPct, t.SetPin = nil, nil, nil, nil, nil, nil
+		delete(errs, "servername")
+		if t.SSHDisallowed != nil {
+			if msg := check.SSHListError(*t.SSHDisallowed); msg != "" {
+				errs["ssh_disallowed"] = msg
+			}
+		}
+	} else {
+		t.SSHDisallowed, t.SetSSHPin = nil, nil
+	}
 	switch t.Trust {
 	case probe.TrustSystem, probe.TrustSelfSigned:
 		t.BundleID = 0
@@ -382,6 +416,11 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 				return 0, err
 			}
 		}
+		if t.IsSSH() {
+			if err := sshNodeTx(ctx, tx, t.NodeID); err != nil {
+				return 0, err
+			}
+		}
 	}
 	if t.BundleID != 0 {
 		var n int
@@ -396,13 +435,13 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 		t.RenewalManaged, t.RenewalSet, t.ExpectedIssuer, nullInt(t.WarnDays), nullInt(t.CritDays), nullInt(t.IntervalS),
 		nullInt(t.TimeoutS), nullInt(t.Retries), nullInt(t.Debounce), nullInt(t.RemindWarnS), nullInt(t.RemindCritS),
 		t.AllAddresses, !t.SkipLegacy, t.AllChannels, strings.Join(t.Tags, ","), t.Notes, nullID(t.NodeID), t.Enabled,
-		nullInt(t.WarnPct), nullInt(t.CritPct), nullInt(t.RenewalPct), now}
+		nullInt(t.WarnPct), nullInt(t.CritPct), nullInt(t.RenewalPct), sshListColumn(t.SSHDisallowed), now}
 	if t.ID == 0 {
 		res, err := tx.ExecContext(ctx, `INSERT INTO targets(name, host, port, protocol, servername, trust_mode, bundle_id,
 			renewal_managed, renewal_set, expected_issuer, warn_days, crit_days, interval_s, timeout_s, retries, debounce,
 			remind_warn_s, remind_crit_s, all_addresses, legacy_check, all_channels, tags, notes, node_id, enabled, warn_pct, crit_pct, renewal_pct,
-			updated_at, created_at, created_by, status, next_check)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`, append(args, now, user, StatusPending)...)
+			ssh_disallowed, updated_at, created_at, created_by, status, next_check)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`, append(args, now, user, StatusPending)...)
 		if err != nil {
 			return 0, uniqueTarget(err)
 		}
@@ -427,7 +466,7 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 		_, err = tx.ExecContext(ctx, `UPDATE targets SET name=?, host=?, port=?, protocol=?, servername=?, trust_mode=?, bundle_id=?,
 			renewal_managed=?, renewal_set=?, expected_issuer=?, warn_days=?, crit_days=?, interval_s=?, timeout_s=?, retries=?, debounce=?,
 			remind_warn_s=?, remind_crit_s=?, all_addresses=?, legacy_check=?, all_channels=?, tags=?, notes=?, node_id=?, enabled=?,
-			warn_pct=?, crit_pct=?, renewal_pct=?, updated_at=?, revision = revision + 1 WHERE id = ?`,
+			warn_pct=?, crit_pct=?, renewal_pct=?, ssh_disallowed=?, updated_at=?, revision = revision + 1 WHERE id = ?`,
 			append(args, t.ID)...)
 		if err != nil {
 			return 0, uniqueTarget(err)
@@ -436,12 +475,12 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 		// starts a new baseline, so its certificate is not a replacement.
 		newEndpoint := oldHost != t.Host || oldSNI != t.ServerName || oldPort != t.Port || oldProto != string(t.Protocol)
 		if newEndpoint || oldTrust != string(t.Trust) {
-			if _, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = '', pin_source = '', pin_by = '', pinned_at = 0, next_check = 0 WHERE id = ?", t.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE targets SET pinned_fp = '', ssh_pinned = '', pin_source = '', pin_by = '', pinned_at = 0, next_check = 0 WHERE id = ?", t.ID); err != nil {
 				return 0, err
 			}
 		}
 		if newEndpoint {
-			if _, err := tx.ExecContext(ctx, "UPDATE targets SET current_fp = '', not_after = 0 WHERE id = ?", t.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE targets SET current_fp = '', not_after = 0, tls_version = '', ssh_keys = '', ssh_algorithms = '' WHERE id = ?", t.ID); err != nil {
 				return 0, err
 			}
 		}
@@ -473,6 +512,11 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 	}
 	if t.SetPin != nil {
 		if err := setPinTx(ctx, tx, t.ID, t.Trust, *t.SetPin, user, now); err != nil {
+			return 0, err
+		}
+	}
+	if t.SetSSHPin != nil {
+		if err := setSSHPinTx(ctx, tx, t.ID, *t.SetSSHPin, user, now); err != nil {
 			return 0, err
 		}
 	}
