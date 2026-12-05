@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjoerd305/tlswatch/internal/auth"
 	"github.com/sjoerd305/tlswatch/internal/authz"
+	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/config"
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/db"
@@ -441,6 +442,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		DigestEnabled: v.Get("digest_enabled") == "1",
 		DigestWeekday: n("digest_weekday"),
 		DigestHour:    n("digest_hour"),
+		SSHDisallowed: check.ParseSSHList(v.Get("ssh_disallowed")),
 	}
 	if cur.Locked("workers") {
 		d.Workers = cur.Defaults.Workers
@@ -468,8 +470,8 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.Core.Audit(r.Context(), user(r).Email, "settings.defaults", "defaults", fmt.Sprintf("manual=%d/%d %d%%/%d%% managed=%d/%d %d%%/%d%% interval=%s workers=%d retention=%d digest=%v",
-		d.Manual.WarnDays, d.Manual.CritDays, d.Manual.WarnPct, d.Manual.CritPct, d.Managed.WarnDays, d.Managed.CritDays, d.Managed.WarnPct, d.Managed.CritPct, durationLabel(d.IntervalS), d.Workers, d.RetentionDays, d.DigestEnabled))
+	s.Core.Audit(r.Context(), user(r).Email, "settings.defaults", "defaults", fmt.Sprintf("manual=%d/%d %d%%/%d%% managed=%d/%d %d%%/%d%% interval=%s workers=%d retention=%d digest=%v ssh_disallowed=%d",
+		d.Manual.WarnDays, d.Manual.CritDays, d.Manual.WarnPct, d.Manual.CritPct, d.Managed.WarnDays, d.Managed.CritDays, d.Managed.WarnPct, d.Managed.CritPct, durationLabel(d.IntervalS), d.Workers, d.RetentionDays, d.DigestEnabled, len(d.SSHDisallowed)))
 	s.Sched.Reload()
 	s.back(w, r, "/settings/defaults", "Defaults saved. Targets with their own values keep them.", "ok")
 }

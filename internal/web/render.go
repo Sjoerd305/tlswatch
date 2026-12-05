@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -255,8 +256,13 @@ func (s *Server) funcs() template.FuncMap {
 			}
 			return fp
 		},
-		"fpfmt":  formatFP,
-		"join":   strings.Join,
+		"fpfmt": formatFP,
+		"join":  strings.Join,
+		"has":   func(list []string, v string) bool { return slices.Contains(list, v) },
+		// sshLists is what an SSH server offers as labelled rows.
+		"sshLists": func(a probe.SSHAlgorithms) []sshList {
+			return []sshList{{"Key exchange", a.KeyExchange}, {"Host key", a.HostKey}, {"Ciphers", a.Ciphers}, {"MACs", a.MACs}}
+		},
 		"lower":  strings.ToLower,
 		"kinds":  func() []check.Kind { return check.Kinds },
 		"roles":  func() []authz.Role { return authz.Roles },
@@ -427,4 +433,10 @@ func (l timeLeft) Long() string {
 		return "1 day"
 	}
 	return fmt.Sprintf("%d days", l.Days)
+}
+
+// sshList is one of the four algorithm lists of an SSH server, for display.
+type sshList struct {
+	Label string
+	Names []string
 }

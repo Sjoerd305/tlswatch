@@ -1,0 +1,256 @@
+package web
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/sjoerd305/tlswatch/internal/authz"
+	"github.com/sjoerd305/tlswatch/internal/config"
+	"github.com/sjoerd305/tlswatch/internal/core"
+	"github.com/sjoerd305/tlswatch/internal/probe"
+)
+
+var (
+	webEdA = probe.SSHHostKey{Type: "ssh-ed25519", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}
+	webEdB = probe.SSHHostKey{Type: "ssh-ed25519", Fingerprint: "SHA256:" + strings.Repeat("B", 43)}
+	webRSA = probe.SSHHostKey{Type: "ssh-rsa", Bits: 3072, Fingerprint: "SHA256:" + strings.Repeat("R", 43)}
+)
+
+func webSSHResult(algs probe.SSHAlgorithms, keys ...probe.SSHHostKey) probe.SSHResult {
+	return probe.SSHResult{Host: "bastion.example.nl", Port: 22, StartedAt: time.Now(), Addresses: []probe.SSHAddress{{
+		IP: "192.0.2.9", OK: true, Banner: "SSH-2.0-OpenSSH_9.9", Algorithms: algs, HostKeys: keys, KeysChecked: true, Duration: 12 * time.Millisecond}}}
+}
+
+// sshTargetID saves an SSH target through the form and returns its id.
+func (hs *harness) sshTargetID(f url.Values) int64 {
+	hs.t.Helper()
+	rec := hs.do(authz.Operator, "POST", "/targets/new", f, true)
+	if rec.Code != http.StatusSeeOther {
+		hs.t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	var id int64
+	if err := hs.db.R.QueryRow("SELECT id FROM targets WHERE host = ?", f.Get("host")).Scan(&id); err != nil {
+		hs.t.Fatal(err)
+	}
+	return id
+}
+
+func (hs *harness) applySSH(id int64, r probe.SSHResult) {
+	hs.t.Helper()
+	ctx := context.Background()
+	tg, err := hs.srv.Core.Target(ctx, id)
+	if err != nil {
+		hs.t.Fatal(err)
+	}
+	if _, err := hs.srv.Core.ApplySSH(ctx, tg, r); err != nil {
+		hs.t.Fatal(err)
+	}
+}
+
+// The form saves an SSH target on port 22 without the certificate
+// settings, with its own disallowed list and a pin set by hand; the target
+// page then shows the keys, the offered algorithms and what is disallowed.
+func TestSSHTargetFormAndPage(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+
+	form := hs.do(authz.Operator, "GET", "/targets/new", nil, false).Body.String()
+	for _, want := range []string{`<option value="ssh" data-port="22">ssh, host keys</option>`, `name="ssh_pin"`, `name="ssh_disallowed_mode"`, "Settings › Defaults (9)"} {
+		if !strings.Contains(form, want) {
+			t.Errorf("the form lacks %s", want)
+		}
+	}
+
+	// What a browser posts with protocol ssh chosen: the hidden TLS fields
+	// travel along and must not stick.
+	f := url.Values{"host": {"bastion.example.nl"}, "protocol": {"ssh"}, "trust_mode": {"self-signed"}, "servername": {"x.example.nl"},
+		"warn_days": {"40"}, "expected_issuer": {"Example CA"}, "all_channels": {"1"},
+		"ssh_pin": {"not a key"}, "ssh_disallowed_mode": {"own"}, "ssh_disallowed": {"hmac-sha1*\r\n*-cbc"}}
+	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "A pinned host key is") {
+		t.Fatalf("bad pin: %d", rec.Code)
+	}
+	f.Set("ssh_pin", webEdA.Fingerprint+" (ED25519)\n"+webRSA.Fingerprint)
+	f.Set("ssh_disallowed", "aes[1")
+	if rec := hs.do(authz.Operator, "POST", "/targets/new", f, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is not an algorithm name") {
+		t.Fatalf("bad pattern: %d", rec.Code)
+	}
+	f.Set("ssh_disallowed", "hmac-sha1*\r\n*-cbc")
+	id := hs.sshTargetID(f)
+	tg, _ := hs.srv.Core.Target(ctx, id)
+	if tg.Port != 22 || tg.ServerName != "" || tg.Trust != probe.TrustSystem || tg.WarnDays != nil || tg.ExpectedIssuer != "" {
+		t.Fatalf("certificate settings stuck to an SSH target: %+v", tg)
+	}
+	if tg.SSHDisallowed == nil || strings.Join(*tg.SSHDisallowed, ",") != "hmac-sha1*,*-cbc" {
+		t.Fatalf("own list: %v", tg.SSHDisallowed)
+	}
+	if len(tg.SSHPinned) != 2 || tg.SSHPinned[0].Type != "ssh-ed25519" || tg.PinSource != core.PinManual {
+		t.Fatalf("pin: %+v %q", tg.SSHPinned, tg.PinSource)
+	}
+
+	// Saved again as the form shows it, the pin is not "set" anew.
+	edit := hs.do(authz.Operator, "GET", fmt.Sprintf("/targets/%d/edit", id), nil, false).Body.String()
+	if !strings.Contains(edit, webEdA.Fingerprint+" (ED25519)\n"+webRSA.Fingerprint) || !strings.Contains(edit, `<option value="own" selected>`) {
+		t.Fatalf("the edit form does not show the pin and the own list")
+	}
+	if _, err := hs.db.W.Exec("UPDATE targets SET pin_by = 'earlier' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	f.Set("ssh_disallowed_mode", "default")
+	if rec := hs.do(authz.Operator, "POST", fmt.Sprintf("/targets/%d/edit", id), f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("edit: %d %s", rec.Code, rec.Body.String())
+	}
+	tg, _ = hs.srv.Core.Target(ctx, id)
+	if tg.PinBy != "earlier" || tg.SSHDisallowed != nil {
+		t.Fatalf("after an edit that changed neither: pin by %q, own list %v", tg.PinBy, tg.SSHDisallowed)
+	}
+
+	// The page after a check that found another ed25519 key and a CBC cipher.
+	hs.applySSH(id, webSSHResult(probe.SSHAlgorithms{KeyExchange: []string{"curve25519-sha256"}, HostKey: []string{"ssh-ed25519", "rsa-sha2-512"},
+		Ciphers: []string{"aes256-ctr", "aes128-cbc"}, MACs: []string{"hmac-sha2-256"}}, webEdB, webRSA))
+	page := hs.do(authz.Viewer, "GET", fmt.Sprintf("/targets/%d", id), nil, false)
+	body := page.Body.String()
+	if page.Code != http.StatusOK {
+		t.Fatalf("target page: %d", page.Code)
+	}
+	for _, want := range []string{"Host keys", "not the pinned keys", webEdB.Fingerprint, "pinned, not served", webEdA.Fingerprint, "3072 bits",
+		"Offered algorithms", "1 disallowed", `<span class="warn-t" title="disallowed">aes128-cbc</span>`, "SSH-2.0-OpenSSH_9.9",
+		"set by ", "host key changed", "disallowed algorithm", "Settings › Defaults"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the target page lacks %q", want)
+		}
+	}
+	for _, not := range []string{"Server name", "Thresholds", "Chain as served", "until expiry", "TLS 1.0"} {
+		if strings.Contains(body, not) {
+			t.Errorf("the page of an SSH target shows %q", not)
+		}
+	}
+	list := hs.do(authz.Viewer, "GET", "/targets", nil, false).Body.String()
+	if !strings.Contains(list, "2 host keys") || !strings.Contains(list, `<span class="tag">ssh</span>`) {
+		t.Errorf("the targets list does not show the SSH target's keys")
+	}
+
+	// Confirming the change pins the served keys.
+	var fid int64
+	if err := hs.db.R.QueryRow("SELECT id FROM findings WHERE target_id = ? AND kind = 'host_key_changed'", id).Scan(&fid); err != nil {
+		t.Fatal(err)
+	}
+	if rec := hs.do(authz.Operator, "POST", fmt.Sprintf("/findings/%d/ack", fid), url.Values{}, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	tg, _ = hs.srv.Core.Target(ctx, id)
+	if tg.PinSource != core.PinAccepted || tg.SSHPinned[0].Fingerprint != webEdB.Fingerprint {
+		t.Fatalf("confirmed: %+v %q", tg.SSHPinned, tg.PinSource)
+	}
+	if body := hs.do(authz.Viewer, "GET", fmt.Sprintf("/targets/%d", id), nil, false).Body.String(); !strings.Contains(body, "as pinned") || !strings.Contains(body, "accepted by ") {
+		t.Errorf("the page does not show the accepted pin")
+	}
+}
+
+// The disallowed list is a setting on the Defaults page; saving the page
+// without touching it keeps it, and an emptied list stays empty.
+func TestSSHDisallowedSetting(t *testing.T) {
+	hs := newHarness(t)
+	page := hs.do(authz.Admin, "GET", "/settings/defaults", nil, false).Body.String()
+	if !strings.Contains(page, `name="ssh_disallowed"`) || !strings.Contains(page, "diffie-hellman-group1-sha1\n") {
+		t.Fatal("the Defaults page does not show the disallowed list")
+	}
+	d := url.Values{"manual_warn": {"30"}, "manual_crit": {"7"}, "managed_warn": {"10"}, "managed_crit": {"3"}, "interval_s": {"86400"},
+		"timeout_s": {"10"}, "retries": {"2"}, "debounce": {"2"}, "remind_warn_s": {"604800"}, "remind_crit_s": {"86400"}, "workers": {"8"}, "retention_days": {"180"},
+		"digest_weekday": {"1"}, "digest_hour": {"8"}, "ssh_disallowed": {"ssh-dss\r\nHMAC-MD5*, arcfour*"}}
+	if rec := hs.do(authz.Admin, "POST", "/settings/defaults", d, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	st, _ := hs.srv.Settings.Get(context.Background())
+	if strings.Join(st.Defaults.SSHDisallowed, ",") != "ssh-dss,hmac-md5*,arcfour*" {
+		t.Fatalf("saved %v", st.Defaults.SSHDisallowed)
+	}
+	d.Set("ssh_disallowed", "a b[")
+	if rec := hs.do(authz.Admin, "POST", "/settings/defaults", d, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is not an algorithm name") {
+		t.Fatalf("bad pattern: %d", rec.Code)
+	}
+	d.Set("ssh_disallowed", "")
+	if rec := hs.do(authz.Admin, "POST", "/settings/defaults", d, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("empty: %d", rec.Code)
+	}
+	hs.srv.Settings.Invalidate()
+	if st, _ = hs.srv.Settings.Get(context.Background()); st.Defaults.SSHDisallowed == nil || len(st.Defaults.SSHDisallowed) != 0 {
+		t.Fatalf("an emptied list came back as %v", st.Defaults.SSHDisallowed)
+	}
+	if rec := hs.do(authz.Operator, "POST", "/settings/defaults", d, true); rec.Code != http.StatusForbidden {
+		t.Fatalf("an operator saved the defaults: %d", rec.Code)
+	}
+}
+
+// Test without saving probes a real SSH server and shows its keys and
+// algorithms, with what the target would open.
+func TestSSHTestWithoutSaving(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	if err := hs.srv.Settings.SaveGeneral(ctx, config.General{AllowLocal: true, ServerDiscovery: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := &ssh.ServerConfig{Config: ssh.Config{Ciphers: []string{"aes256-ctr", "aes128-cbc"}},
+		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, fmt.Errorf("no") }}
+	conf.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				_, _, _, _ = ssh.NewServerConn(c, conf)
+			}()
+		}
+	}()
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	f := url.Values{"host": {"127.0.0.1"}, "port": {port}, "protocol": {"ssh"}, "all_channels": {"1"}, "ssh_disallowed_mode": {"default"}}
+	rec := hs.do(authz.Operator, "POST", "/api/v1/targets/test", f, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct{ HTML string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	// html/template writes a "+" in the base64 as &#43;.
+	fp := strings.ReplaceAll(ssh.FingerprintSHA256(signer.PublicKey()), "+", "&#43;")
+	for _, want := range []string{"ssh-ed25519 · " + fp, `<span class="warn-t" title="disallowed">aes128-cbc</span>`, "Disallowed algorithm", "not saved", "Key exchange"} {
+		if !strings.Contains(out.HTML, want) {
+			t.Errorf("the test result lacks %q:\n%s", want, out.HTML)
+		}
+	}
+	// A pin entered on the form is what the keys are tested against.
+	f.Set("ssh_pin", webEdA.Fingerprint)
+	rec = hs.do(authz.Operator, "POST", "/api/v1/targets/test", f, true)
+	if !strings.Contains(rec.Body.String(), "Host key changed") {
+		t.Errorf("a served key other than the entered pin is not reported: %s", rec.Body.String())
+	}
+}
