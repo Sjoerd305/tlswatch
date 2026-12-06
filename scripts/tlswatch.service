@@ -1,0 +1,38 @@
+[Unit]
+Description=tlswatch TLS certificate and SSH host key monitor
+Documentation=https://github.com/sjoerd305/tlswatch/blob/main/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tlswatch
+Group=tlswatch
+EnvironmentFile=/etc/tlswatch.env
+ExecStart=/usr/local/bin/tlswatch serve
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/tlswatch
+
+[Install]
+WantedBy=multi-user.target

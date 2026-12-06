@@ -12,6 +12,39 @@ Then, in the browser:
 4. **Settings › Users**: invite people. Password users get a one-time link (mailed through the first SMTP channel when there is one and the Public URL under Settings › General is set; otherwise you pass the link on yourself); Google users just sign in.
 5. **Targets › Add target**.
 
+## Without Docker
+
+On Linux with systemd, the install script on every release sets tlswatch up as a service:
+
+```sh
+curl -fsSL https://github.com/sjoerd305/tlswatch/releases/latest/download/install.sh | sudo sh
+# a fixed release:                     … | sudo sh -s -- --version vX.Y.Z
+# and create the first admin as well:  … | sudo sh -s -- --admin-email you@example.org
+```
+
+Read it first with `curl -fsSL …/install.sh | less`; its SHA-256 is in the release's signed `SHA256SUMS`. It runs on amd64, arm64 and armv7, fetches with `curl` or `wget`, and installs releases from v0.1.6 on. It downloads the binary with `SHA256SUMS` and checks the SHA-256; with OpenSSL 3 or newer it also checks `SHA256SUMS.sig` against the release key built into the script, and without it says that only the checksum was checked. Without systemd, or on another system, follow the same layout by hand: `scripts/tlswatch.service` in the repository (also on every release) is the unit the script writes.
+
+What it puts where:
+
+| Path | What |
+| --- | --- |
+| `/usr/local/bin/tlswatch` | The binary, owned by root; the server does not update itself |
+| `/var/lib/tlswatch/` | The database and `secret.key`, mode 0700, owned by the system user `tlswatch` |
+| `/etc/tlswatch.env` | Sets only `TLSWATCH_DB=/var/lib/tlswatch/tlswatch.db`; the other environment overrides are listed there commented out, since every setting is made in the UI |
+| `/etc/systemd/system/tlswatch.service` | Runs `tlswatch serve` as `tlswatch` with the env file, restarted when it stops, with the file system read-only except `/var/lib/tlswatch`, no capabilities and no new privileges |
+
+tlswatch listens on `127.0.0.1:8080`, as it always does. With `--admin-email` the script runs `tlswatch create-admin` and writes the one-time password link to `/var/lib/tlswatch/admin-link` (`sudo cat` it, then delete it), so the setup screen is never open to whoever reaches the port first; without it, open the setup screen right away. When the reverse proxy runs on another host, set `TLSWATCH_LISTEN=0.0.0.0:8080` in `/etc/tlswatch.env`, allow only the proxy to that port, and see [API access and reverse proxy](#api-access-and-reverse-proxy) for **Behind a reverse proxy** and **Trusted proxies**. Restart after changing the env file: `sudo systemctl restart tlswatch`. The script writes the unit again on every upgrade, so change it with a drop-in (`sudo systemctl edit tlswatch`), for example a `ReadWritePaths=` for a backup directory elsewhere; the env file is yours once written and an upgrade leaves it alone.
+
+**Commands.** Run the `tlswatch` commands as the user `tlswatch` with the env file loaded, never as root: root's shell does not read `/etc/tlswatch.env`, so `backup` would look for `./data`, `create-admin` would make a new, empty database there, and `rotate-key` would leave a `secret.key` the service cannot read.
+
+```sh
+sudo -u tlswatch sh -c 'set -a; . /etc/tlswatch.env; exec tlswatch backup /var/lib/tlswatch/manual.db'
+```
+
+**Upgrading.** Run the same command again, with `--version` for a fixed release. When the service exists, the script stops it, writes `before-<version>.db` next to the database with `tlswatch backup`, swaps the binary, starts the service and waits up to two minutes for `tlswatch healthcheck`. When the new version does not become healthy, it puts the old binary back, restores the database from that backup (the new version migrated it at start, and an older binary refuses a newer schema) and starts the old version; the reason the new one failed is in `journalctl -u tlswatch`. A release older than the one installed is refused for the same reason. Remove old `before-*.db` files when you no longer need them.
+
+**Uninstalling.** `… | sudo sh -s -- --uninstall` removes the service and the binary and keeps `/var/lib/tlswatch` and `/etc/tlswatch.env`, so installing again carries on with the same data. `--purge` removes those and the user `tlswatch` too.
+
 ## API access and reverse proxy
 
 Create a personal API token under Account and send it as `Authorization: Bearer <token>` to `/api/v2`. A valid token has its own limit of 10 requests per second with a burst of 100, across all addresses using that token. Other clients sharing its address cannot exhaust this per-token budget without possessing the token.
@@ -113,7 +146,8 @@ Every release upgrades from every earlier one by replacing the binary or the ima
 2. **Make a backup** first: `tlswatch backup /backups/before-upgrade.db`, or Settings › Backup. A downgrade is not possible (an older binary refuses the newer database), so going back means restoring this backup with the old version.
 3. **Replace and restart.**
    - Docker Compose: change the image tag (`ghcr.io/sjoerd305/tlswatch:v0.1.4`; pinning a version instead of `latest` decides when you upgrade), then `docker compose pull && docker compose up -d`.
-   - Binary: download the release and its `SHA256SUMS`, check it (`sha256sum -c --ignore-missing SHA256SUMS`; `SHA256SUMS.sig` is signed with the release key, see SECURITY.md), stop the service, replace the file, start it.
+   - Installed with the install script: run it again (see [Without Docker](#without-docker)); it takes the backup, swaps the binary and goes back to the old one and the backup when the new version does not become healthy.
+   - Binary installed by hand: download the release and its `SHA256SUMS`, check it (`sha256sum -c --ignore-missing SHA256SUMS`; `SHA256SUMS.sig` is signed with the release key, see SECURITY.md), stop the service, replace the file, start it.
 4. **Check** that `/healthz` answers 200, `tlswatch version` (or `tlswatch_build_info`) names the new version, and the overview looks as before. The migrations ran at start, each in its own transaction.
 5. **Nodes** follow on their own when Settings › Nodes keeps them on the server's version (the default): one at a time, only to signed releases. A node in a container is updated by pulling its image with the same tag.
 

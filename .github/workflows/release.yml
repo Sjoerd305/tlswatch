@@ -35,7 +35,10 @@ jobs:
               -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
               -o dist/tlswatch-${GITHUB_REF_NAME}-${os}-${arch} ./cmd/tlswatch
           done
-          cd dist && sha256sum tlswatch-* > SHA256SUMS
+          # The server install script and its unit go with every release,
+          # so releases/latest/download/install.sh is always the newest.
+          cp scripts/install.sh scripts/tlswatch.service dist/
+          cd dist && sha256sum tlswatch-* install.sh > SHA256SUMS
       - name: Sign the checksums
         # Nodes replace their binary only with one listed in a SHA256SUMS
         # signed by the release key (internal/node/release.go has its

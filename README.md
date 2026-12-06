@@ -67,13 +67,13 @@ volumes:
   tlswatch-data:
 ```
 
-Without Docker, from a release binary or this checkout:
+Without Docker, on Linux with systemd, the install script sets tlswatch up as a service, and running it again upgrades:
 
 ```sh
-make build                     # or download a release binary
-./tlswatch serve               # creates ./data/ and a secret key on first start
-open http://127.0.0.1:8080/
+curl -fsSL https://github.com/sjoerd305/tlswatch/releases/latest/download/install.sh | sudo sh
 ```
+
+It puts the binary in `/usr/local/bin`, the data in `/var/lib/tlswatch` and the service in `tlswatch.service`; see [Without Docker](docs/operations.md#without-docker) for the layout, upgrades, uninstalling and the manual steps. To just try it from a release binary or this checkout, `make build && ./tlswatch serve` creates `./data/` and a secret key in the current directory.
 
 The `compose.yaml` in this checkout builds the image from source: `docker compose up --build -d` and open http://127.0.0.1:8081/.
 
