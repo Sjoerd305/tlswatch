@@ -53,6 +53,9 @@ type Page struct {
 	Stamp string
 	// Demo is demo mode: the chrome says so, and has no account menu.
 	Demo bool
+	// UpdateAvailable marks About in the settings navigation: a newer
+	// release exists and the release check is on.
+	UpdateAvailable bool
 }
 
 // Can reports whether the signed-in user may perform an action.
@@ -123,6 +126,7 @@ func (s *Server) fill(w http.ResponseWriter, r *http.Request, p *Page) {
 			p.Theme = u.Theme
 		}
 		p.Counts = s.Core.Nav(r.Context())
+		p.UpdateAvailable = p.Can("settings.manage") && s.updateAvailable(ri.settings)
 		if p.Live {
 			p.Stamp = s.stamp(r.Context())
 		}
@@ -442,4 +446,10 @@ func (l timeLeft) Long() string {
 type sshList struct {
 	Label string
 	Names []string
+}
+
+// updateAvailable reports whether a newer release exists while the release
+// check is on.
+func (s *Server) updateAvailable(st config.Settings) bool {
+	return st.General.UpdateCheck && s.Updates.Status().Available
 }

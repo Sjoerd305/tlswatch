@@ -36,6 +36,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	p := promWriter{w: w}
 	p.metric("tlswatch_build_info", "gauge", "The running version.")
 	p.sample("tlswatch_build_info", map[string]string{"version": s.Version}, 1)
+	p.metric("tlswatch_update_available", "gauge", "1 when the daily release check finds a newer release than the running one; 0 otherwise, and while the check is off.")
+	p.sample("tlswatch_update_available", nil, map[bool]float64{true: 1}[s.updateAvailable(info(r).settings)])
 	p.metric("tlswatch_targets", "gauge", "Targets by status.")
 	for _, status := range []string{core.StatusHealthy, core.StatusWarning, core.StatusChanged, core.StatusAcknowledged, core.StatusCritical, core.StatusUnreachable, core.StatusPending, core.StatusDisabled} {
 		p.sample("tlswatch_targets", map[string]string{"status": status}, float64(m.TargetsByStatus[status]))

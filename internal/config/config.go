@@ -121,6 +121,10 @@ type General struct {
 	// every target, so a request must carry MetricsToken as a bearer token.
 	Metrics      bool   `json:"metrics"`
 	MetricsToken string `json:"metrics_token"`
+	// UpdateCheck asks GitHub once a day for the newest release, so
+	// Settings › About can say when this one is behind. On by default:
+	// settings stored before it existed load it from DefaultSettings.
+	UpdateCheck bool `json:"update_check"`
 }
 
 // SignIn holds the sign-in settings: Google, a generic OpenID Connect
@@ -316,7 +320,7 @@ func (s Settings) OIDCEnabled() bool {
 // DefaultSettings returns the built-in defaults from the specification.
 func DefaultSettings() Settings {
 	return Settings{
-		General: General{ServerDiscovery: true},
+		General: General{ServerDiscovery: true, UpdateCheck: true},
 		Nodes:   Nodes{AutoUpdate: true},
 		CT:      CT{Source: "certspotter", IntervalS: 3600},
 		Defaults: Defaults{
@@ -836,6 +840,7 @@ var envVars = []envVar{
 		st.General.MetricsToken = v
 		return nil
 	}},
+	{"update_check", "TLSWATCH_UPDATE_CHECK", boolVar(func(st *Settings) *bool { return &st.General.UpdateCheck })},
 	{"time_zone", "TZ", func(st *Settings, v string) error {
 		if _, err := time.LoadLocation(v); err != nil {
 			return fmt.Errorf("unknown time zone %q", v)
