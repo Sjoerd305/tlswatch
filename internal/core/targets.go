@@ -403,7 +403,9 @@ func (s *Service) saveTargetTx(ctx context.Context, tx *sql.Tx, t Target, st con
 	def := st.Defaults
 	now := s.now().Unix()
 	// Only a new assignment needs a confirmed node: a target stays editable
-	// while its node re-enrols.
+	// while its node re-enrols. An SSH target is refused on every save when
+	// its node does not list the ssh job kind, since such a node cannot
+	// check it at all; moving it to another node or to this server works.
 	if t.NodeID != 0 {
 		var cur sql.NullInt64
 		if t.ID != 0 {
