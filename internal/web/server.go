@@ -29,6 +29,7 @@ import (
 	"github.com/sjoerd305/tlswatch/internal/notify"
 	"github.com/sjoerd305/tlswatch/internal/sched"
 	"github.com/sjoerd305/tlswatch/internal/secret"
+	"github.com/sjoerd305/tlswatch/internal/updatecheck"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
 	assets "github.com/sjoerd305/tlswatch/web"
 )
@@ -41,9 +42,12 @@ type Server struct {
 	Auth     *auth.Service
 	Settings *config.Store
 	Dispatch *notify.Dispatcher
-	Key      *secret.Key // seals the stored credentials; a restore re-seals under it
-	Log      *slog.Logger
-	Version  string
+	// Updates knows the newest release, for Settings › About and /metrics;
+	// nil has found nothing.
+	Updates *updatecheck.Checker
+	Key     *secret.Key // seals the stored credentials; a restore re-seals under it
+	Log     *slog.Logger
+	Version string
 	// DevAssets serves the static files uncached: a development build can
 	// change them without changing Version.
 	DevAssets bool

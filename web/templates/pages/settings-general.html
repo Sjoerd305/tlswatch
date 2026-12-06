@@ -28,6 +28,8 @@
       {{if $s.Locked "server_discovery"}}{{template "env-note" (index $s.Env "server_discovery")}}{{if $d.G.ServerDiscovery}}<input type="hidden" name="server_discovery" value="1">{{end}}{{else}}<span class="help lift">Off, Targets › Discover scans from nodes only, so this server never connects to a range. For a server in a hosting network, where a scan of the provider's address space can be reported as abuse.</span>{{end}}
       <label class="check"><input type="checkbox" name="metrics" value="1"{{if $d.G.Metrics}} checked{{end}}{{if $s.Locked "metrics"}} disabled{{end}}> Serve Prometheus metrics at /metrics</label>
       {{if $s.Locked "metrics"}}{{template "env-note" (index $s.Env "metrics")}}{{if $d.G.Metrics}}<input type="hidden" name="metrics" value="1">{{end}}{{else}}<span class="help lift">The metrics name every target and its expiry date, so they are read with a bearer token, not a sign-in.</span>{{end}}
+      <label class="check"><input type="checkbox" name="update_check" value="1"{{if $d.G.UpdateCheck}} checked{{end}}{{if $s.Locked "update_check"}} disabled{{end}}> Check for new releases</label>
+      {{if $s.Locked "update_check"}}{{template "env-note" (index $s.Env "update_check")}}{{if $d.G.UpdateCheck}}<input type="hidden" name="update_check" value="1">{{end}}{{else}}<span class="help lift">Once a day this server asks api.github.com for the newest release, sending nothing about this instance. About shows when a newer one exists.</span>{{end}}
       {{- if and $d.G.Metrics $d.G.MetricsToken}}
       <div class="field"><label class="label" for="metrics_token">Metrics token</label>
         <input id="metrics_token" class="input mono" value="{{$d.G.MetricsToken}}" readonly spellcheck="false">

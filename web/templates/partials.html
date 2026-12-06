@@ -204,7 +204,7 @@
   {{- if .Can "audit.view"}}<a href="/settings/audit"{{if eq .SettingsNav "audit"}} class="on" aria-current="page"{{end}}>Audit log</a>{{end}}
   {{- if .Can "settings.manage"}}<a href="/settings/export"{{if eq .SettingsNav "export"}} class="on" aria-current="page"{{end}}>Export</a>{{end}}
   {{- if .Can "settings.manage"}}<a href="/settings/backup"{{if eq .SettingsNav "backup"}} class="on" aria-current="page"{{end}}>Backup</a>{{end}}
-  {{- if .Can "settings.manage"}}<a href="/settings/about"{{if eq .SettingsNav "about"}} class="on" aria-current="page"{{end}}>About</a>{{end}}
+  {{- if .Can "settings.manage"}}<a href="/settings/about"{{if eq .SettingsNav "about"}} class="on" aria-current="page"{{end}}>About{{if .UpdateAvailable}} <span class="st sm warn" title="A newer release is available"><span class="sr-only">newer release available</span></span>{{end}}</a>{{end}}
 </nav>
 {{end}}
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/db"
 	"github.com/sjoerd305/tlswatch/internal/notify"
+	"github.com/sjoerd305/tlswatch/internal/updatecheck"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
 )
 
@@ -53,6 +54,7 @@ func (s *Server) settingsGeneralSave(w http.ResponseWriter, r *http.Request) {
 		ServerDiscovery: r.PostFormValue("server_discovery") == "1",
 		TimeZone:        strings.TrimSpace(r.PostFormValue("time_zone")),
 		Metrics:         r.PostFormValue("metrics") == "1",
+		UpdateCheck:     r.PostFormValue("update_check") == "1",
 	}
 	// The token stays unless the admin asks for a new one; SaveGeneral
 	// makes the first.
@@ -65,7 +67,10 @@ func (s *Server) settingsGeneralSave(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.Core.Audit(r.Context(), user(r).Email, "settings.general", "general", fmt.Sprintf("base_url=%s behind_proxy=%v trusted_proxies=%q allow_local=%v public_discovery=%v server_discovery=%v time_zone=%s metrics=%v metrics_token=%s", g.BaseURL, g.BehindProxy, g.TrustedProxies, g.AllowLocal, g.PublicDiscovery, g.ServerDiscovery, g.TimeZone, g.Metrics, map[bool]string{true: "rotated", false: "kept"}[r.PostFormValue("metrics_rotate") == "1"]))
+	s.Core.Audit(r.Context(), user(r).Email, "settings.general", "general", fmt.Sprintf("base_url=%s behind_proxy=%v trusted_proxies=%q allow_local=%v public_discovery=%v server_discovery=%v time_zone=%s metrics=%v metrics_token=%s update_check=%v", g.BaseURL, g.BehindProxy, g.TrustedProxies, g.AllowLocal, g.PublicDiscovery, g.ServerDiscovery, g.TimeZone, g.Metrics, map[bool]string{true: "rotated", false: "kept"}[r.PostFormValue("metrics_rotate") == "1"], g.UpdateCheck))
+	if g.UpdateCheck && !info(r).settings.General.UpdateCheck {
+		s.Updates.Kick()
+	}
 	s.back(w, r, "/settings/general", "General settings saved.", "ok")
 }
 
@@ -885,6 +890,9 @@ type aboutData struct {
 	LastCheck time.Time
 	Backlog   int
 	Env       map[string]string
+	// The release check: whether it is on, and what it found.
+	UpdateCheck bool
+	Update      updatecheck.Status
 }
 
 var started = time.Now()
@@ -894,6 +902,7 @@ func (s *Server) settingsAbout(w http.ResponseWriter, r *http.Request) {
 	s.settingsPage(w, r, http.StatusOK, "settings-about", "about", "Settings", aboutData{
 		Version: s.Version, Go: runtime.Version(), DBPath: s.Core.DB.Path, Schema: db.SchemaVersion(), Listen: s.Listen,
 		Started: started, Checks: st.Checks, LastCheck: st.LastCheck, Backlog: st.Backlog, Env: info(r).settings.Env,
+		UpdateCheck: info(r).settings.General.UpdateCheck, Update: s.Updates.Status(),
 	})
 }
 

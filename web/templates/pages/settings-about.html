@@ -7,6 +7,7 @@
     <section class="card pad">
       <dl class="kv">
         <dt>Version</dt><dd class="mono">{{$d.Version}}</dd>
+        <dt>Releases</dt><dd>{{template "about-update" $p}}</dd>
         <dt>Go</dt><dd class="mono">{{$d.Go}}</dd>
         <dt>Database</dt><dd class="mono">{{$d.DBPath}} · schema {{$d.Schema}}</dd>
         <dt>Listening on</dt><dd class="mono">{{$d.Listen}}</dd>
@@ -18,3 +19,14 @@
   </div>
 </div>
 {{end}}
+
+{{/* about-update: what the release check found. Page with aboutData */}}
+{{define "about-update"}}{{$d := .Data}}{{$u := $d.Update}}
+{{- if not $d.UpdateCheck}}<span class="muted">not checked; switch it on under <a href="/settings/general">General</a></span>
+{{- else if $u.Available}}<span class="st warn">{{$u.Latest}} is available (this is {{$d.Version}})</span> · <a href="{{$u.URL}}">release notes</a>
+{{- else if $u.Latest}}<span class="st ok">up to date</span> <span class="muted">· newest release {{$u.Latest}}</span>
+{{- else if not $u.CheckedAt.IsZero}}<span class="st off">not known yet</span>
+{{- else}}<span class="muted">not checked yet</span>{{end}}
+{{- if $d.UpdateCheck}}{{if not $u.CheckedAt.IsZero}}<span class="muted"> · checked {{whenTime .Loc .Now $u.CheckedAt.Unix}}</span>{{end}}
+{{- if $u.Err}}<div class="help">The last check failed: {{$u.Err}}</div>{{end}}{{end}}
+{{- end}}

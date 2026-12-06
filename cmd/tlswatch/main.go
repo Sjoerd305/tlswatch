@@ -32,6 +32,7 @@ import (
 	"github.com/sjoerd305/tlswatch/internal/notify"
 	"github.com/sjoerd305/tlswatch/internal/sched"
 	"github.com/sjoerd305/tlswatch/internal/secret"
+	"github.com/sjoerd305/tlswatch/internal/updatecheck"
 	"github.com/sjoerd305/tlswatch/internal/web"
 )
 
@@ -313,8 +314,17 @@ func serve(args []string) error {
 		fmt.Fprintf(os.Stderr, "\n  Set up tlswatch: %s\n\n", link)
 	}
 
+	// The release check runs on a real instance only: a demo shows a
+	// fixed data set and contacts nobody on its own account.
+	var updates *updatecheck.Checker
+	if !demoMode {
+		updates = &updatecheck.Checker{Current: version, Log: a.log, Enabled: func(ctx context.Context) bool {
+			st, err := a.settings.Get(ctx)
+			return err == nil && st.General.UpdateCheck
+		}}
+	}
 	srv := &web.Server{Core: a.core, Sched: a.sched, Nodes: a.nodes, Auth: a.auth, Settings: a.settings, Dispatch: a.dispatch, Key: a.key,
-		Log: a.log, Version: version, DevAssets: devAssets(), Listen: a.boot.Listen, Demo: demoMode}
+		Updates: updates, Log: a.log, Version: version, DevAssets: devAssets(), Listen: a.boot.Listen, Demo: demoMode}
 	h, err := srv.Handler()
 	if err != nil {
 		return err
@@ -330,6 +340,10 @@ func serve(args []string) error {
 	go func() { defer bg.Done(); a.sched.Run(ctx) }()
 	go func() { defer bg.Done(); a.dispatch.Run(ctx) }()
 	go func() { defer bg.Done(); a.nodes.Run(ctx) }()
+	if updates != nil {
+		bg.Add(1)
+		go func() { defer bg.Done(); updates.Run(ctx) }()
+	}
 	a.log.Info("tlswatch listening", "addr", ln.Addr().String(), "version", version, "db", a.boot.DBPath)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
