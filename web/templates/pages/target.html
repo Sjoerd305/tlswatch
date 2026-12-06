@@ -212,7 +212,7 @@
         <dt>Protocol</dt><dd>{{if eq (print $t.Protocol) "tls"}}tls, implicit{{else if $t.IsSSH}}ssh{{else}}{{$t.Protocol}}, STARTTLS{{end}}</dd>
         <dt>Probe from</dt><dd>{{if $t.NodeID}}node {{if $p.Can "settings.manage"}}<a href="/settings/nodes/{{$t.NodeID}}">{{$t.NodeName}}</a>{{else}}{{$t.NodeName}}{{end}}{{else}}this server{{end}}</dd>
         {{- if $t.IsSSH}}
-        <dt>Disallowed</dt><dd>{{if $t.SSHDisallowed}}own list{{else}}Settings › Defaults{{end}} <span class="muted">· {{len ($t.SSHDisallowedList $p.Settings.Defaults)}} {{plural (len ($t.SSHDisallowedList $p.Settings.Defaults)) "algorithm" "algorithms"}}</span></dd>
+        <dt>Disallowed</dt><dd>{{if $t.SSHDisallowed}}own list{{else}}Settings › Defaults{{end}} <span class="muted">· {{(sshListOf ($t.SSHDisallowedList $p.Settings.Defaults)).Summary}}</span></dd>
         {{- else}}
         <dt>Server name</dt><dd class="mono">{{if $t.ServerName}}{{$t.ServerName}}{{else}}<span class="muted">none</span>{{end}}</dd>
         <dt>Trust</dt><dd>{{if eq (print $t.Trust) "bundle"}}CA bundle "{{$t.BundleName}}"{{else if eq (print $t.Trust) "self-signed"}}self-signed, pinned{{if $t.PinnedFP}} <span class="mono small">{{short $t.PinnedFP}}</span>{{if eq $t.PinSource "node"}}, learned by node {{$t.PinBy}}{{else if eq $t.PinSource "server"}}, learned by this server{{else if eq $t.PinSource "manual"}}, set by {{$t.PinBy}}{{else if eq $t.PinSource "accepted"}}, accepted by {{$t.PinBy}}{{end}}{{if $t.PinnedAt}} on {{date $p.Loc $t.PinnedAt}}{{end}}{{end}}{{else}}system store{{end}}</dd>

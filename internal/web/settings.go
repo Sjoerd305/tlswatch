@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjoerd305/tlswatch/internal/auth"
 	"github.com/sjoerd305/tlswatch/internal/authz"
-	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/config"
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/db"
@@ -427,6 +426,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		v.Set(k, trimPct(v.Get(k)))
 		return n(k)
 	}
+	_, sshList := parseSSHListForm(v)
 	d := config.Defaults{
 		Manual:        config.Thresholds{WarnDays: n("manual_warn"), CritDays: n("manual_crit"), WarnPct: pct("manual_warn_pct"), CritPct: pct("manual_crit_pct")},
 		Managed:       config.Thresholds{WarnDays: n("managed_warn"), CritDays: n("managed_crit"), WarnPct: pct("managed_warn_pct"), CritPct: pct("managed_crit_pct")},
@@ -442,7 +442,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		DigestEnabled: v.Get("digest_enabled") == "1",
 		DigestWeekday: n("digest_weekday"),
 		DigestHour:    n("digest_hour"),
-		SSHDisallowed: check.ParseSSHList(v.Get("ssh_disallowed")),
+		SSHDisallowed: sshList,
 	}
 	if cur.Locked("workers") {
 		d.Workers = cur.Defaults.Workers

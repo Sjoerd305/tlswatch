@@ -28,7 +28,8 @@ const (
 // the first rule of its list that matches it, so 3des-cbc is 3DES and not
 // also CBC, and hmac-md5-96 is MD5 and not also a 96-bit MAC.
 type sshRule struct {
-	list     int // 0 key exchange, 1 host key, 2 cipher, 3 MAC
+	family   string // the key of its SSHFamily on the forms
+	list     int    // 0 key exchange, 1 host key, 2 cipher, 3 MAC
 	grade    string
 	label    string
 	patterns []string
@@ -49,21 +50,21 @@ const (
 // SHA-1 that nearly every server still offers next to better algorithms:
 // worth seeing in a list, not worth an alert.
 var sshRules = []sshRule{
-	{sshListCipher, GradeF, "no encryption", []string{"none"}},
-	{sshListMAC, GradeF, "no integrity", []string{"none"}},
-	{sshListCipher, GradeF, "RC4", []string{"arcfour*"}},
-	{sshListCipher, GradeF, "single DES", []string{"des", "des-cbc", "des-cbc@*"}},
-	{sshListKex, GradeF, "a 1024-bit Diffie-Hellman group", []string{"diffie-hellman-group1-sha1"}},
-	{sshListHostKey, GradeF, "DSA host keys", []string{"ssh-dss", "ssh-dss-cert-*"}},
-	{sshListCipher, GradeC, "3DES", []string{"3des-*"}},
-	{sshListCipher, GradeC, "CBC ciphers", []string{"*-cbc", "*-cbc@*"}},
-	{sshListMAC, GradeC, "MD5 MACs", []string{"hmac-md5*"}},
-	{sshListMAC, GradeC, "96-bit MACs", []string{"*-96", "*-96-etm@*", "*-96@*"}},
-	{sshListKex, GradeC, "SHA-1 group exchange", []string{"diffie-hellman-group-exchange-sha1"}},
-	{sshListHostKey, GradeB, "SHA-1 signatures", []string{"ssh-rsa", "ssh-rsa-cert-*"}},
-	{sshListMAC, GradeB, "SHA-1 MACs", []string{"hmac-sha1", "hmac-sha1-etm@*"}},
-	{sshListMAC, GradeB, "64-bit MACs", []string{"umac-64@*", "umac-64-etm@*"}},
-	{sshListKex, GradeB, "SHA-1 key exchange", []string{"diffie-hellman-group14-sha1"}},
+	{"none", sshListCipher, GradeF, "no encryption", []string{"none"}},
+	{"none", sshListMAC, GradeF, "no integrity", []string{"none"}},
+	{"rc4", sshListCipher, GradeF, "RC4", []string{"arcfour*"}},
+	{"des", sshListCipher, GradeF, "single DES", []string{"des", "des-cbc", "des-cbc@*"}},
+	{"dh-group1", sshListKex, GradeF, "a 1024-bit Diffie-Hellman group", []string{"diffie-hellman-group1-sha1"}},
+	{"dsa", sshListHostKey, GradeF, "DSA host keys", []string{"ssh-dss", "ssh-dss-cert-*"}},
+	{"3des", sshListCipher, GradeC, "3DES", []string{"3des-*"}},
+	{"cbc", sshListCipher, GradeC, "CBC ciphers", []string{"*-cbc", "*-cbc@*"}},
+	{"md5", sshListMAC, GradeC, "MD5 MACs", []string{"hmac-md5*"}},
+	{"mac96", sshListMAC, GradeC, "96-bit MACs", []string{"*-96", "*-96-etm@*", "*-96@*"}},
+	{"gex-sha1", sshListKex, GradeC, "SHA-1 group exchange", []string{"diffie-hellman-group-exchange-sha1"}},
+	{"ssh-rsa", sshListHostKey, GradeB, "SHA-1 signatures", []string{"ssh-rsa", "ssh-rsa-cert-*"}},
+	{"hmac-sha1", sshListMAC, GradeB, "SHA-1 MACs", []string{"hmac-sha1", "hmac-sha1-etm@*"}},
+	{"umac-64", sshListMAC, GradeB, "64-bit MACs", []string{"umac-64@*", "umac-64-etm@*"}},
+	{"dh-group14-sha1", sshListKex, GradeB, "SHA-1 key exchange", []string{"diffie-hellman-group14-sha1"}},
 }
 
 // sshPQKex are the post-quantum hybrid key exchanges; OpenSSH offers the

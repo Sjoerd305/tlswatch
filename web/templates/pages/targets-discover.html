@@ -1,6 +1,6 @@
 {{define "content"}}{{$p := .}}{{$d := .Data}}
 <div class="crumbs"><a href="/targets">Targets</a><span>/</span><span>Discover</span></div>
-<div class="page-head"><div><h1>Discover</h1><span class="summary">Scan address ranges for TLS endpoints, {{if $d.Server}}from this server or {{end}}from a node inside the network. A scan finds; nothing is monitored until you add it.</span></div></div>
+<div class="page-head"><div><h1>Discover</h1><span class="summary">Scan address ranges for TLS endpoints and SSH servers, {{if $d.Server}}from this server or {{end}}from a node inside the network. A scan finds; nothing is monitored until you add it.</span></div></div>
 {{- if $d.Error}}<div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>{{$d.Error}}</div></div>{{end}}
 <form class="card form" method="post" action="/targets/discover" novalidate>
   {{template "csrf" $p.CSRF}}

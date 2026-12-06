@@ -566,7 +566,7 @@ type targetForm struct {
 	// line, whether the target has its own disallowed list, and that list.
 	SSHPin    string
 	SSHOwn    bool
-	SSHList   string
+	SSH       sshListForm
 	Result    *testResult
 	Protocols []probe.Protocol
 	Nodes     []core.Node // confirmed nodes, for "Probe from"
@@ -614,7 +614,7 @@ func formFromTarget(t core.Target) targetForm {
 		RemindW: itoaPtr(t.RemindWarnS), RemindC: itoaPtr(t.RemindCritS), TagsText: strings.Join(t.Tags, ", "), Pin: t.PinnedFP,
 		SSHPin: sshPinText(t.SSHPinned)}
 	if t.SSHDisallowed != nil {
-		f.SSHOwn, f.SSHList = true, strings.Join(*t.SSHDisallowed, "\n")
+		f.SSHOwn, f.SSH = true, sshListFormOf(*t.SSHDisallowed)
 	}
 	switch {
 	case !t.RenewalSet:
@@ -773,10 +773,10 @@ func readTargetForm(v url.Values, existing *core.Target) targetForm {
 			}
 		}
 		if _, ok := v["ssh_disallowed_mode"]; ok {
-			f.SSHList = strings.TrimSpace(strings.ReplaceAll(v.Get("ssh_disallowed"), "\r\n", "\n"))
+			var list []string
+			f.SSH, list = parseSSHListForm(v)
 			t.SSHDisallowed = nil
 			if f.SSHOwn = v.Get("ssh_disallowed_mode") == "own"; f.SSHOwn {
-				list := check.ParseSSHList(f.SSHList)
 				t.SSHDisallowed = &list
 			}
 		}

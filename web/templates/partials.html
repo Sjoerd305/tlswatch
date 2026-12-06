@@ -42,10 +42,11 @@
   <td data-label="Expires" class="mono m-hide hide-1240">{{date $p.Loc $t.NotAfter}}</td>
   <td data-label="Issuer" class="m-hide hide-1140">{{if $t.Cert}}<span class="cap w180" title="{{$t.Cert.IssuerName}}">{{$t.Cert.IssuerName}}{{if eq (print $t.Trust) "self-signed"}} <span class="tag">pinned</span>{{else if $t.RenewalManaged}} <span class="tag">auto</span>{{end}}</span>{{end}}</td>
   <td data-label="TLS" class="mono muted m-hide hide-1520">{{$t.TLSVersion}}</td>
-  <td data-label="Grade" class="m-hide hide-1450">{{if $t.Grade}}<a class="grade {{$t.GradeClass}}" href="{{$p.TargetFilterHref "grade" $t.Grade}}" data-chip-for="#targets" data-chip-key="grade" data-chip-value="{{$t.Grade}}" title="{{if $t.GradeReasons}}{{join $t.GradeReasons "; "}}{{else}}Nothing to improve{{end}}">{{$t.Grade}}</a>{{end}}</td>
   {{- else}}
-  <td data-label="Days" class="num mono m-lead m-end">—</td><td data-label="Lifetime" class="m-hide hide-1380"></td><td data-label="Expires" class="mono m-hide hide-1240">—</td><td data-label="Issuer" class="m-full hide-1140">{{if $t.LastError}}<span class="muted cap w180" title="{{$t.LastError}}">{{$t.LastError}}</span>{{else if $t.SSHKeys}}{{len $t.SSHKeys}} host {{plural (len $t.SSHKeys) "key" "keys"}} <span class="tag">pinned</span>{{else}}—{{end}}</td><td data-label="TLS" class="m-hide hide-1520"></td><td data-label="Grade" class="m-hide hide-1450"></td>
+  <td data-label="Days" class="num mono m-lead m-end">—</td><td data-label="Lifetime" class="m-hide hide-1380"></td><td data-label="Expires" class="mono m-hide hide-1240">—</td><td data-label="Issuer" class="m-full hide-1140">{{if $t.LastError}}<span class="muted cap w180" title="{{$t.LastError}}">{{$t.LastError}}</span>{{else if $t.SSHKeys}}{{len $t.SSHKeys}} host {{plural (len $t.SSHKeys) "key" "keys"}} <span class="tag">pinned</span>{{else}}—{{end}}</td><td data-label="TLS" class="m-hide hide-1520"></td>
   {{- end}}
+  {{- /* The grade, of a TLS target or of an SSH target, which has no certificate. */}}
+  <td data-label="Grade" class="m-hide hide-1450">{{if $t.Grade}}<a class="grade {{$t.GradeClass}}" href="{{$p.TargetFilterHref "grade" $t.Grade}}" data-chip-for="#targets" data-chip-key="grade" data-chip-value="{{$t.Grade}}" title="{{if $t.GradeReasons}}{{join $t.GradeReasons "; "}}{{else}}Nothing to improve{{end}}">{{$t.Grade}}</a>{{end}}</td>
   <td data-label="Tags" class="hide-890">{{if $t.Tags}}{{$n := len $t.Tags}}{{$shown := $t.Tags}}{{if gt $n 3}}{{$shown = slice $t.Tags 0 2}}{{end}}<span class="tags line">{{range $shown}}<a class="tag" href="{{$p.TargetFilterHref "tag" .}}" data-chip-for="#targets" data-chip-key="tag" data-chip-value="{{.}}" title="Show only {{.}}">{{.}}</a>{{end}}{{if gt $n 3}}<span class="tag" title="{{join (slice $t.Tags 2) ", "}}">+{{sub $n 2}}</span>{{end}}</span>{{end}}</td>
   <td data-label="Checked" class="mono muted m-hide hide-1520">{{when $p.Loc $p.Now $t.LastCheck}}</td>
   <td data-label="" class="m-end act">{{if $p.Can "targets.edit"}}
@@ -130,13 +131,31 @@
   {{- end}}
 {{end}}
 
+{{/* ssh-families: the disallowed list as a checkbox per family and a field
+     for other names. dict{L: sshListForm, Algs: the target's offered
+     algorithms or nil, ID: id of the other-names field, Err} */}}
+{{define "ssh-families"}}{{$l := .L}}{{$algs := .Algs}}
+<div class="fgrid c3 ssh-families">
+  {{- range sshFamilyGroups}}
+  <fieldset><legend class="label">{{.Label}}</legend>
+    {{- range .Families}}
+    <label class="check"><input type="checkbox" name="ssh_family" value="{{.Key}}"{{if has $l.Picked .Key}} checked{{end}}> {{.Label}}{{with sshOffered . $algs}} <span class="tag" title="{{join . ", "}}">offered</span>{{end}}</label>
+    <span class="help mono">{{join .Patterns ", "}}</span>
+    {{- end}}
+  </fieldset>
+  {{- end}}
+</div>
+<div class="field"><label class="label" for="{{.ID}}">Other names</label><input id="{{.ID}}" name="ssh_disallowed" class="input mono{{if .Err}} invalid{{end}}" value="{{$l.Other}}" spellcheck="false" autocomplete="off"><span class="help">Separated by commas; * stands for any characters.</span>{{template "err" .Err}}</div>
+{{end}}
+
 {{/* finding-panel: acknowledge form and alert timeline. frag{P, Item: findingPanel} */}}
 {{define "finding-panel"}}{{$p := .P}}{{$d := .Item}}{{$f := $d.F}}
 <div class="panel-head"><div class="title"><span class="pill {{$f.Severity.Class}}">{{$f.Severity.Short}}</span><h2>{{if $f.Open}}{{if $f.Kind.AckResolves}}Confirm{{else}}Acknowledge{{end}}: {{end}}{{$f.TargetName}} · {{lower $f.Kind.Label}}</h2></div><a href="{{$d.Next}}" class="panel-close" data-panel-close aria-label="Close" title="Close (Esc)">×</a></div>
 <p class="muted">{{$f.Details}}</p>
 {{- if and $f.Open $d.CanAck}}
   {{- if $f.Kind.AckResolves}}
-  <p class="muted">Confirming accepts the new certificate as intended and resolves the finding.</p>
+  {{- $k := print $f.Kind}}
+  <p class="muted">{{if eq $k "host_key_changed"}}Confirming pins the host keys the server serves now and resolves the finding.{{else if eq $k "unknown_endpoint"}}Confirming marks the endpoint as known, so this schedule does not report it again, and resolves the finding.{{else if eq $k "caa_violation"}}Confirming accepts the issuance as intended and resolves the finding.{{else}}Confirming accepts the new certificate as intended and resolves the finding.{{end}}</p>
   {{- else}}
   <p class="muted">Reminders stop. Escalation and the recovery notice still go out. Visible to everyone on the finding.</p>
   {{- end}}

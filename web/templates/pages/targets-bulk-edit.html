@@ -74,13 +74,13 @@
   <p class="form-sec">SSH algorithms</p>
   <div class="field opt">{{template "change" (dict "C" $c "K" "ssh_disallowed" "L" "Disallowed algorithms")}}
     <div class="bulk-value">
-      <div class="fgrid c2 ssh-list">
+      <div class="ssh-list">
         <div class="field"><select id="sshmode" name="ssh_disallowed_mode" class="input" aria-label="Disallowed algorithms">
-          <option value="default"{{if not $f.SSHOwn}} selected{{end}}>Settings › Defaults ({{len $d.SSHDisallowed}})</option>
+          <option value="default"{{if not $f.SSHOwn}} selected{{end}}>Settings › Defaults · {{(sshListOf $d.SSHDisallowed).Summary}}</option>
           <option value="own"{{if $f.SSHOwn}} selected{{end}}>Each target's own list</option>
         </select></div>
-        <div class="field own-list"><textarea id="sshlist" name="ssh_disallowed" class="input mono{{if $e.ssh_disallowed}} invalid{{end}}" rows="4" spellcheck="false" aria-label="Own list">{{$f.SSHList}}</textarea>
-          <span class="help">One per line; * stands for any characters. Empty allows everything.</span></div>
+        <div class="own-list">{{$l := $f.SSH}}{{if not $f.SSHOwn}}{{$l = sshListOf $d.SSHDisallowed}}{{end}}
+          {{template "ssh-families" (dict "L" $l "ID" "sshlist")}}</div>
       </div>
       {{- if $f.HasTLS}}<span class="help">Only the SSH targets among the selected take it.</span>{{end}}{{template "err" $e.ssh_disallowed}}
     </div>

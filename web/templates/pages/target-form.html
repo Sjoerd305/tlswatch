@@ -37,15 +37,14 @@
     <div class="field ssh-only"><label class="label" for="sshpin">Pinned host keys</label>
       <textarea id="sshpin" name="ssh_pin" class="input mono{{if $e.ssh_pin}} invalid{{end}}" rows="3" spellcheck="false" placeholder="learned on the first check">{{$f.SSHPin}}</textarea>
       <span class="help">One per line: a SHA256 fingerprint or a public key. Set them to take the baseline from you, not from the first check{{if $t.NodeID}} by the node{{end}}; empty the field to learn them again.</span>{{template "err" $e.ssh_pin}}</div>
-    <div class="fgrid c2 ssh-only ssh-list">
+    <div class="ssh-only ssh-list">
       <div class="field"><label class="label" for="sshmode">Disallowed algorithms</label>
         <select id="sshmode" name="ssh_disallowed_mode" class="input">
-          <option value="default"{{if not $f.SSHOwn}} selected{{end}}>Settings › Defaults ({{len $d.SSHDisallowed}})</option>
+          <option value="default"{{if not $f.SSHOwn}} selected{{end}}>Settings › Defaults · {{(sshListOf $d.SSHDisallowed).Summary}}</option>
           <option value="own"{{if $f.SSHOwn}} selected{{end}}>This target's own list</option>
         </select></div>
-      <div class="field own-list"><label class="label" for="sshlist">Own list</label>
-        <textarea id="sshlist" name="ssh_disallowed" class="input mono{{if $e.ssh_disallowed}} invalid{{end}}" rows="4" spellcheck="false">{{$f.SSHList}}</textarea>
-        <span class="help">One per line; * stands for any characters. Empty allows everything.</span>{{template "err" $e.ssh_disallowed}}</div>
+      <div class="own-list">{{$l := $f.SSH}}{{if not $f.SSHOwn}}{{$l = sshListOf $d.SSHDisallowed}}{{end}}{{$algs := ""}}{{if not $f.New}}{{$algs = $t.SSHAlgorithms}}{{end}}
+        {{template "ssh-families" (dict "L" $l "Algs" $algs "ID" "sshlist" "Err" $e.ssh_disallowed)}}</div>
     </div>
     {{template "target-schedule-fields" (dict "P" $p "F" $f)}}
     {{template "target-org-fields" (dict "P" $p "F" $f)}}

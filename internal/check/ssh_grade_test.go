@@ -151,3 +151,62 @@ func TestSSHGradeKeptWhenNothingAnswers(t *testing.T) {
 		t.Fatalf("got checked=%v events %+v", o.GradeChecked, o.Events)
 	}
 }
+
+// The forms' families are the grade's: same levels, same patterns, so a
+// box ticked against a reason in the grade disallows what it names.
+func TestSSHFamiliesMatchTheGrade(t *testing.T) {
+	level := map[string]string{GradeF: SSHBroken, GradeC: SSHWeak, GradeB: SSHOld}
+	for _, f := range SSHFamilies {
+		var pats []string
+		for _, r := range sshRules {
+			if r.family == f.Key {
+				if level[r.grade] != f.Level {
+					t.Errorf("%s: level %s, grade %s", f.Key, f.Level, r.grade)
+				}
+				for _, p := range r.patterns {
+					if !slices.Contains(pats, p) {
+						pats = append(pats, p)
+					}
+				}
+			}
+		}
+		if !slices.Equal(pats, f.Patterns) {
+			t.Errorf("%s: patterns %v, the grade rules have %v", f.Key, f.Patterns, pats)
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range SSHFamilies {
+		if seen[f.Key] {
+			t.Errorf("key %s twice", f.Key)
+		}
+		seen[f.Key] = true
+	}
+	for _, r := range sshRules {
+		if !seen[r.family] {
+			t.Errorf("rule %q has no family on the forms", r.label)
+		}
+	}
+}
+
+func TestSSHFamilyListRoundTrip(t *testing.T) {
+	list := SSHFamilyList([]string{"cbc", "nope", "none"}, []string{"none", "aes128-ctr"})
+	if !slices.Equal(list, []string{"none", "*-cbc", "*-cbc@*", "aes128-ctr"}) {
+		t.Fatalf("list %v", list)
+	}
+	keys, other := SplitSSHList(list)
+	if !slices.Equal(keys, []string{"none", "cbc"}) || !slices.Equal(other, []string{"aes128-ctr"}) {
+		t.Fatalf("split %v %v", keys, other)
+	}
+	// A family half on the list is not ticked; its pattern stays a name.
+	keys, other = SplitSSHList([]string{"*-cbc"})
+	if len(keys) != 0 || !slices.Equal(other, []string{"*-cbc"}) {
+		t.Fatalf("half: %v %v", keys, other)
+	}
+	keys, _ = SplitSSHList(DefaultSSHDisallowed)
+	if !slices.Equal(keys, []string{"none", "rc4", "des", "dh-group1", "dsa", "cbc", "md5", "gex-sha1"}) {
+		t.Fatalf("default ticks %v", keys)
+	}
+	if got := SSHFamilies[6].Offered(with(openssh10, sshListCipher, "aes128-cbc")); !slices.Equal(got, []string{"aes128-cbc"}) {
+		t.Fatalf("offered %v", got)
+	}
+}

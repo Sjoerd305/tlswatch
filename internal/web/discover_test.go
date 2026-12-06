@@ -69,6 +69,9 @@ func TestDiscoverFlow(t *testing.T) {
 	if !strings.Contains(page, `10.0.0.2:2222 <span class="tag">ssh</span>`) || !strings.Contains(page, "SSH-2.0-dropbear_2022.83") || strings.Contains(page, "expired") {
 		t.Fatal("scan page does not show the SSH servers as such")
 	}
+	if !strings.Contains(page, "2 TLS endpoints and 2 SSH servers") {
+		t.Error("the scan summary does not count the SSH servers apart")
+	}
 	list := hs.do(authz.Operator, "GET", "/targets/discover", nil, false).Body.String()
 	if !strings.Contains(list, `href="/scans/1"`) || !strings.Contains(list, "10.0.0.0/30") {
 		t.Fatal("recent scans do not list the scan")

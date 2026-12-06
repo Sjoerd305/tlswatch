@@ -256,9 +256,12 @@ func (s *Server) funcs() template.FuncMap {
 			}
 			return fp
 		},
-		"fpfmt": formatFP,
-		"join":  strings.Join,
-		"has":   func(list []string, v string) bool { return slices.Contains(list, v) },
+		"fpfmt":           formatFP,
+		"join":            strings.Join,
+		"has":             func(list []string, v string) bool { return slices.Contains(list, v) },
+		"sshFamilyGroups": sshFamilyGroups,
+		"sshOffered":      sshOffered,
+		"sshListOf":       sshListFormOf,
 		// sshLists is what an SSH server offers as labelled rows.
 		"sshLists": func(a probe.SSHAlgorithms) []sshList {
 			return []sshList{{"Key exchange", a.KeyExchange}, {"Host key", a.HostKey}, {"Ciphers", a.Ciphers}, {"MACs", a.MACs}}

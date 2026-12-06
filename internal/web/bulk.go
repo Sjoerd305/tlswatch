@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/probe"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
@@ -466,9 +465,9 @@ func (s *Server) bulkEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	// The disallowed list as on the target form, which reads it only for
 	// a target with protocol ssh.
-	f.SSHList = strings.TrimSpace(strings.ReplaceAll(v.Get("ssh_disallowed"), "\r\n", "\n"))
+	var list []string
+	f.SSH, list = parseSSHListForm(v)
 	if f.SSHOwn = v.Get("ssh_disallowed_mode") == "own"; f.SSHOwn {
-		list := check.ParseSSHList(f.SSHList)
 		f.T.SSHDisallowed = &list
 	}
 	// Only the changed fields can be wrong; a number that failed to parse in
@@ -547,6 +546,11 @@ func (s *Server) bulkEdit(w http.ResponseWriter, r *http.Request) {
 				s.Sched.CheckSoon(t.ID)
 			}
 		}
+		// A target that took none of the settings (an SSH target given
+		// only certificate settings, say) is not updated.
+		if len(changed) == 0 {
+			continue
+		}
 		if f.Change["trust"] || f.Change["node_id"] {
 			s.Sched.CheckSoon(t.ID)
 		}
@@ -554,7 +558,11 @@ func (s *Server) bulkEdit(w http.ResponseWriter, r *http.Request) {
 		s.Core.Audit(ctx, u.Email, "target.update", fmt.Sprintf("target %d %s", t.ID, t.HostPort()), "bulk=true changed="+strings.Join(changed, ","))
 	}
 	s.Sched.Reload()
-	s.back(w, r, "/targets", fmt.Sprintf("%d %s updated.", saved, plural(saved, "target", "targets")), "ok")
+	msg := fmt.Sprintf("%d %s updated.", saved, plural(saved, "target", "targets"))
+	if left := len(work) - saved; left > 0 {
+		msg += fmt.Sprintf(" %d %s none of these settings.", left, plural(left, "has", "have"))
+	}
+	s.back(w, r, "/targets", msg, "ok")
 }
 
 // bulkKey maps a form field to the Change box that covers it.

@@ -8,7 +8,7 @@
 {{- else if eq $sc.State "failed"}}
 <div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>The scan stopped: {{$sc.Error}}. What it found before that is listed below.</div></div>
 {{- end}}
-<span class="table-foot">{{$sc.Probed}} {{plural $sc.Probed "connect" "connects"}}{{if $sc.Refused}}, {{$sc.Refused}} {{plural $sc.Refused "address" "addresses"}} refused without one (local, or outside the node's allowlist){{end}} · {{len $d.Results}} TLS {{plural (len $d.Results) "endpoint" "endpoints"}}, {{$d.New}} without a target</span>
+<span class="table-foot">{{$sc.Probed}} {{plural $sc.Probed "connect" "connects"}}{{if $sc.Refused}}, {{$sc.Refused}} {{plural $sc.Refused "address" "addresses"}} refused without one (local, or outside the node's allowlist){{end}} · {{$tls := sub (len $d.Results) $d.SSH}}{{$tls}} TLS {{plural $tls "endpoint" "endpoints"}}{{if $d.SSH}} and {{$d.SSH}} SSH {{plural $d.SSH "server" "servers"}}{{end}}, {{$d.New}} without a target</span>
 {{- if $d.Results}}
 <form method="post" action="/scans/{{$sc.ID}}/add">
   {{template "csrf" $p.CSRF}}

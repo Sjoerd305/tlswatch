@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -67,7 +68,7 @@ func TestSSHTargetFormAndPage(t *testing.T) {
 	ctx := context.Background()
 
 	form := hs.do(authz.Operator, "GET", "/targets/new", nil, false).Body.String()
-	for _, want := range []string{`<option value="ssh" data-port="22">ssh, host keys</option>`, `name="ssh_pin"`, `name="ssh_disallowed_mode"`, "Settings › Defaults (9)"} {
+	for _, want := range []string{`<option value="ssh" data-port="22">ssh, host keys</option>`, `name="ssh_pin"`, `name="ssh_disallowed_mode"`, "Settings › Defaults · 8 families", `name="ssh_family" value="cbc" checked`} {
 		if !strings.Contains(form, want) {
 			t.Errorf("the form lacks %s", want)
 		}
@@ -132,20 +133,53 @@ func TestSSHTargetFormAndPage(t *testing.T) {
 			t.Errorf("the target page lacks %q", want)
 		}
 	}
+
+	// The edit form marks the family the server offers; ticking families
+	// stores their names, with the other names after them.
+	edit = hs.do(authz.Operator, "GET", fmt.Sprintf("/targets/%d/edit", id), nil, false).Body.String()
+	if !strings.Contains(edit, `CBC ciphers <span class="tag" title="aes128-cbc">offered</span>`) || strings.Contains(edit, `MD5 MACs <span class="tag"`) {
+		t.Errorf("the edit form does not mark the offered family")
+	}
+	f.Set("ssh_disallowed_mode", "own")
+	f["ssh_family"] = []string{"ssh-rsa", "none", "unknown"}
+	f.Set("ssh_disallowed", "aes128-ctr, none")
+	if rec := hs.do(authz.Operator, "POST", fmt.Sprintf("/targets/%d/edit", id), f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("families: %d %s", rec.Code, rec.Body.String())
+	}
+	tg, _ = hs.srv.Core.Target(ctx, id)
+	if tg.SSHDisallowed == nil || strings.Join(*tg.SSHDisallowed, ",") != "none,ssh-rsa,ssh-rsa-cert-*,aes128-ctr" {
+		t.Fatalf("families saved as %v", tg.SSHDisallowed)
+	}
+	edit = hs.do(authz.Operator, "GET", fmt.Sprintf("/targets/%d/edit", id), nil, false).Body.String()
+	if !strings.Contains(edit, `value="ssh-rsa" checked`) || !strings.Contains(edit, `value="none" checked`) || strings.Contains(edit, `value="cbc" checked`) || !strings.Contains(edit, `value="aes128-ctr"`) {
+		t.Errorf("the edit form does not show the own list as ticked families and other names")
+	}
+	if body := hs.do(authz.Viewer, "GET", fmt.Sprintf("/targets/%d", id), nil, false).Body.String(); !strings.Contains(body, "own list <span class=\"muted\">· 2 families, 1 name</span>") {
+		t.Errorf("the target page does not count the own list")
+	}
+	delete(f, "ssh_family")
 	for _, not := range []string{"Server name", "Thresholds", "Chain as served", "until expiry", "TLS 1.0"} {
 		if strings.Contains(body, not) {
 			t.Errorf("the page of an SSH target shows %q", not)
 		}
 	}
 	list := hs.do(authz.Viewer, "GET", "/targets", nil, false).Body.String()
-	if !strings.Contains(list, "2 host keys") || !strings.Contains(list, `<span class="tag">ssh</span>`) || !strings.Contains(list, `data-chip-key="grade" data-chip-value="C"`) {
+	if !strings.Contains(list, "2 host keys") || !strings.Contains(list, `<span class="tag">ssh</span>`) {
 		t.Errorf("the targets list does not show the SSH target's keys")
+	}
+	// The grade is in the target's own row, not only in the filter chips.
+	row := list[strings.Index(list, fmt.Sprintf(`<tr id="target-%d"`, id)):]
+	if row = row[:strings.Index(row, "</tr>")]; !strings.Contains(row, `class="grade warn"`) || !strings.Contains(row, `data-chip-value="C"`) {
+		t.Errorf("the SSH target's row lacks its grade:\n%s", row)
 	}
 
 	// Confirming the change pins the served keys.
 	var fid int64
 	if err := hs.db.R.QueryRow("SELECT id FROM findings WHERE target_id = ? AND kind = 'host_key_changed'", id).Scan(&fid); err != nil {
 		t.Fatal(err)
+	}
+	if panel := hs.do(authz.Operator, "GET", fmt.Sprintf("/findings?sel=%d", fid), nil, false).Body.String(); !strings.Contains(panel, "Confirming pins the host keys") || strings.Contains(panel, "accepts the new certificate") {
+		t.Errorf("the confirm panel does not say what confirming a host key change does")
 	}
 	if rec := hs.do(authz.Operator, "POST", fmt.Sprintf("/findings/%d/ack", fid), url.Values{}, true); rec.Code != http.StatusSeeOther {
 		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
@@ -164,7 +198,7 @@ func TestSSHTargetFormAndPage(t *testing.T) {
 func TestSSHDisallowedSetting(t *testing.T) {
 	hs := newHarness(t)
 	page := hs.do(authz.Admin, "GET", "/settings/defaults", nil, false).Body.String()
-	if !strings.Contains(page, `name="ssh_disallowed"`) || !strings.Contains(page, "diffie-hellman-group1-sha1\n") {
+	if !strings.Contains(page, `name="ssh_disallowed"`) || !strings.Contains(page, `name="ssh_family" value="dh-group1" checked`) || strings.Contains(page, `value="ssh-rsa" checked`) {
 		t.Fatal("the Defaults page does not show the disallowed list")
 	}
 	d := url.Values{"manual_warn": {"30"}, "manual_crit": {"7"}, "managed_warn": {"10"}, "managed_crit": {"3"}, "interval_s": {"86400"},
@@ -177,6 +211,16 @@ func TestSSHDisallowedSetting(t *testing.T) {
 	if strings.Join(st.Defaults.SSHDisallowed, ",") != "ssh-dss,hmac-md5*,arcfour*" {
 		t.Fatalf("saved %v", st.Defaults.SSHDisallowed)
 	}
+	d["ssh_family"] = []string{"cbc", "md5"}
+	d.Set("ssh_disallowed", "hmac-md5*")
+	if rec := hs.do(authz.Admin, "POST", "/settings/defaults", d, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("families: %d", rec.Code)
+	}
+	hs.srv.Settings.Invalidate()
+	if st, _ = hs.srv.Settings.Get(context.Background()); strings.Join(st.Defaults.SSHDisallowed, ",") != "*-cbc,*-cbc@*,hmac-md5*" {
+		t.Fatalf("families saved as %v", st.Defaults.SSHDisallowed)
+	}
+	delete(d, "ssh_family")
 	d.Set("ssh_disallowed", "a b[")
 	if rec := hs.do(authz.Admin, "POST", "/settings/defaults", d, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is not an algorithm name") {
 		t.Fatalf("bad pattern: %d", rec.Code)
@@ -364,7 +408,8 @@ func TestSSHBulkEdit(t *testing.T) {
 	post.Set("ssh_disallowed", "hmac-sha1*\r\nssh-rsa")
 	post["change"] = []string{"ssh_disallowed", "expected_issuer"}
 	post.Set("expected_issuer", "Example CA")
-	if rec := hs.do(authz.Operator, "POST", "/targets/bulk-edit", post, true); rec.Code != http.StatusSeeOther {
+	rec := hs.do(authz.Operator, "POST", "/targets/bulk-edit", post, true)
+	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
 	}
 	for _, i := range []int64{a, b} {
@@ -380,6 +425,27 @@ func TestSSHBulkEdit(t *testing.T) {
 	var detail string
 	if err := hs.db.R.QueryRow("SELECT details FROM audit WHERE object = ? ORDER BY id DESC LIMIT 1", fmt.Sprintf("target %d a.example.nl:22", a)).Scan(&detail); err != nil || !strings.Contains(detail, "changed=ssh_disallowed") || strings.Contains(detail, "expected_issuer") {
 		t.Fatalf("audit %q: %v", detail, err)
+	}
+
+	// Only the certificate setting: the SSH targets take nothing, are not
+	// audited and are not counted.
+	post = url.Values{"id": ids, "change": {"expected_issuer"}, "expected_issuer": {"Other CA"}}
+	rec = hs.do(authz.Operator, "POST", "/targets/bulk-edit", post, true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("certificate only: %d", rec.Code)
+	}
+	notice := ""
+	for _, c := range rec.Result().Cookies() {
+		if b, err := base64.RawURLEncoding.DecodeString(c.Value); err == nil {
+			notice += string(b)
+		}
+	}
+	if !strings.Contains(notice, "1 target updated. 2 have none of these settings.") {
+		t.Errorf("the notice does not count the targets that took nothing: %q", notice)
+	}
+	var n int
+	if err := hs.db.R.QueryRow("SELECT COUNT(*) FROM audit WHERE action = 'target.update' AND details = 'bulk=true changed='").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d empty audit lines: %v", n, err)
 	}
 
 	// Back to the setting.

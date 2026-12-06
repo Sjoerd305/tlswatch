@@ -21,22 +21,96 @@ type SSHKey struct {
 	Bits        int    `json:"bits,omitempty"`
 }
 
+// SSHFamily is a family of algorithms the forms offer as one checkbox for
+// the disallowed list: what the box adds to the list, under a name people
+// recognise. The families are those of the grade rules; Level groups them
+// as the grade does (broken F, weak C, old B).
+type SSHFamily struct {
+	Key      string
+	Level    string
+	Label    string
+	Patterns []string
+}
+
+// The levels of SSHFamily, in the order the forms show them.
+const (
+	SSHBroken = "Broken"
+	SSHWeak   = "Weak"
+	SSHOld    = "Old but common"
+)
+
+// SSHFamilies are the families, in the order the forms show them. A
+// pattern belongs to one family only.
+var SSHFamilies = []SSHFamily{
+	{"none", SSHBroken, "No encryption or integrity", []string{"none"}},
+	{"rc4", SSHBroken, "RC4", []string{"arcfour*"}},
+	{"des", SSHBroken, "Single DES", []string{"des", "des-cbc", "des-cbc@*"}},
+	{"dh-group1", SSHBroken, "1024-bit Diffie-Hellman group", []string{"diffie-hellman-group1-sha1"}},
+	{"dsa", SSHBroken, "DSA host keys", []string{"ssh-dss", "ssh-dss-cert-*"}},
+	{"3des", SSHWeak, "3DES", []string{"3des-*"}},
+	{"cbc", SSHWeak, "CBC ciphers", []string{"*-cbc", "*-cbc@*"}},
+	{"md5", SSHWeak, "MD5 MACs", []string{"hmac-md5*"}},
+	{"mac96", SSHWeak, "96-bit MACs", []string{"*-96", "*-96-etm@*", "*-96@*"}},
+	{"gex-sha1", SSHWeak, "SHA-1 group exchange", []string{"diffie-hellman-group-exchange-sha1"}},
+	{"ssh-rsa", SSHOld, "SHA-1 signatures", []string{"ssh-rsa", "ssh-rsa-cert-*"}},
+	{"hmac-sha1", SSHOld, "SHA-1 MACs", []string{"hmac-sha1", "hmac-sha1-etm@*"}},
+	{"umac-64", SSHOld, "64-bit MACs", []string{"umac-64@*", "umac-64-etm@*"}},
+	{"dh-group14-sha1", SSHOld, "SHA-1 key exchange", []string{"diffie-hellman-group14-sha1"}},
+}
+
+// SSHFamilyList is the disallowed list of the ticked families, in the
+// order of SSHFamilies, followed by the other names; a name is listed once
+// and an unknown key is ignored.
+func SSHFamilyList(keys []string, other []string) []string {
+	list := []string{}
+	add := func(p string) {
+		if !slices.Contains(list, p) {
+			list = append(list, p)
+		}
+	}
+	for _, f := range SSHFamilies {
+		if slices.Contains(keys, f.Key) {
+			for _, p := range f.Patterns {
+				add(p)
+			}
+		}
+	}
+	for _, p := range other {
+		add(p)
+	}
+	return list
+}
+
+// SplitSSHList is the reverse of SSHFamilyList: the families whose
+// patterns are all on the list, and the names that are left.
+func SplitSSHList(list []string) (keys []string, other []string) {
+	var covered []string
+	for _, f := range SSHFamilies {
+		if !slices.ContainsFunc(f.Patterns, func(p string) bool { return !slices.Contains(list, p) }) {
+			keys = append(keys, f.Key)
+			covered = append(covered, f.Patterns...)
+		}
+	}
+	for _, p := range list {
+		if !slices.Contains(covered, p) {
+			other = append(other, p)
+		}
+	}
+	return keys, other
+}
+
+// Offered lists the offered algorithms that fall in the family.
+func (f SSHFamily) Offered(a probe.SSHAlgorithms) []string {
+	return SSHOffending(f.Patterns, a)
+}
+
 // DefaultSSHDisallowed is the disallowed list a new installation starts
-// with: algorithms that are broken rather than merely old. A pattern is an
-// algorithm name in which * stands for any run of characters; it is
+// with: the broken families, and of the weak ones those a client can be
+// pushed onto without noticing (CBC, MD5, SHA-1 group exchange). A pattern
+// is an algorithm name in which * stands for any run of characters; it is
 // matched against the key exchange, host key, cipher and MAC algorithms a
 // server offers.
-var DefaultSSHDisallowed = []string{
-	"diffie-hellman-group1-sha1",
-	"diffie-hellman-group-exchange-sha1",
-	"ssh-dss",
-	"ssh-dss-cert-*",
-	"arcfour*",
-	"*-cbc",
-	"*-cbc@*",
-	"hmac-md5*",
-	"none",
-}
+var DefaultSSHDisallowed = SSHFamilyList([]string{"none", "rc4", "des", "dh-group1", "dsa", "cbc", "md5", "gex-sha1"}, nil)
 
 // ValidSSHPattern reports whether p can be on a disallowed list.
 func ValidSSHPattern(p string) bool {
