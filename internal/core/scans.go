@@ -76,8 +76,11 @@ type ScanResult struct {
 	Issuer      string
 	NotAfter    int64
 	SelfSigned  bool
-	TargetID    int64 // a target on this address and port, 0 for none
-	TargetName  string
+	// Software is an SSH server's identification line; an SSH result has
+	// no certificate.
+	Software   string
+	TargetID   int64 // a target on this address and port, 0 for none
+	TargetName string
 }
 
 // HostPort is address:port with an IPv6 address bracketed.
@@ -330,6 +333,13 @@ func (s *Service) RecordScan(ctx context.Context, id int64, res probe.ScanResult
 	}
 	defer tx.Rollback()
 	for _, h := range res.Hits {
+		if h.Protocol == probe.SSH {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO scan_results(scan_id, address, port, protocol, tls_version, fingerprint, subject_cn, sans, issuer, not_after, self_signed, software)
+				VALUES(?,?,?,?,'','','','[]','',0,0,?)`, id, h.IP, h.Port, string(probe.SSH), Clip(h.Software, ShortMax*2)); err != nil {
+				return err
+			}
+			continue
+		}
 		if len(h.Chain) == 0 {
 			continue
 		}
@@ -395,7 +405,7 @@ func (s *Service) ScanResults(ctx context.Context, id int64) ([]ScanResult, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = s.DB.R.QueryContext(ctx, `SELECT id, address, port, protocol, tls_version, fingerprint, subject_cn, sans, issuer, not_after, self_signed
+	rows, err = s.DB.R.QueryContext(ctx, `SELECT id, address, port, protocol, tls_version, fingerprint, subject_cn, sans, issuer, not_after, self_signed, software
 		FROM scan_results WHERE scan_id = ?`, id)
 	if err != nil {
 		return nil, err
@@ -405,7 +415,7 @@ func (s *Service) ScanResults(ctx context.Context, id int64) ([]ScanResult, erro
 	for rows.Next() {
 		var r ScanResult
 		var proto, sans string
-		if err := rows.Scan(&r.ID, &r.Address, &r.Port, &proto, &r.TLSVersion, &r.Fingerprint, &r.SubjectCN, &sans, &r.Issuer, &r.NotAfter, &r.SelfSigned); err != nil {
+		if err := rows.Scan(&r.ID, &r.Address, &r.Port, &proto, &r.TLSVersion, &r.Fingerprint, &r.SubjectCN, &sans, &r.Issuer, &r.NotAfter, &r.SelfSigned, &r.Software); err != nil {
 			return nil, err
 		}
 		r.Protocol = probe.Protocol(proto)

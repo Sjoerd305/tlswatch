@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/db"
 	"github.com/sjoerd305/tlswatch/internal/secret"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
@@ -220,6 +221,11 @@ type Defaults struct {
 	DigestWeekday  int        `json:"digest_weekday"` // 0 = Sunday
 	DigestHour     int        `json:"digest_hour"`
 	DigestChannels []int64    `json:"digest_channels"` // empty = every SMTP channel
+	// SSHDisallowed is the list of algorithms an SSH target must not
+	// offer, as patterns (check.ValidSSHPattern); a target may carry its
+	// own. Never nil once loaded: an emptied list is stored as empty, so
+	// it does not fall back to the built-in one.
+	SSHDisallowed []string `json:"ssh_disallowed"`
 }
 
 // Nodes holds the settings of Settings › Nodes.
@@ -327,6 +333,7 @@ func DefaultSettings() Settings {
 			RetentionDays: 180,
 			DigestWeekday: 1,
 			DigestHour:    8,
+			SSHDisallowed: slices.Clone(check.DefaultSSHDisallowed),
 		},
 		Env: map[string]string{},
 	}
@@ -374,6 +381,9 @@ func (d Defaults) Validate() error {
 	}
 	if d.DigestWeekday < 0 || d.DigestWeekday > 6 || d.DigestHour < 0 || d.DigestHour > 23 {
 		errs = append(errs, "Digest day or hour out of range")
+	}
+	if msg := check.SSHListError(d.SSHDisallowed); msg != "" {
+		errs = append(errs, msg)
 	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
@@ -755,6 +765,9 @@ func (s *Store) saveSealed(ctx context.Context, key, v string, clear bool) error
 func (s *Store) SaveDefaults(ctx context.Context, d Defaults) error {
 	if err := d.Validate(); err != nil {
 		return usererr.Wrap(err)
+	}
+	if d.SSHDisallowed == nil {
+		d.SSHDisallowed = []string{}
 	}
 	return s.save(ctx, keyDefaults, d)
 }

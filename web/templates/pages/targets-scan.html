@@ -8,7 +8,7 @@
 {{- else if eq $sc.State "failed"}}
 <div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>The scan stopped: {{$sc.Error}}. What it found before that is listed below.</div></div>
 {{- end}}
-<span class="table-foot">{{$sc.Probed}} {{plural $sc.Probed "connect" "connects"}}{{if $sc.Refused}}, {{$sc.Refused}} {{plural $sc.Refused "address" "addresses"}} refused without one (local, or outside the node's allowlist){{end}} · {{len $d.Results}} TLS {{plural (len $d.Results) "endpoint" "endpoints"}}, {{$d.New}} without a target</span>
+<span class="table-foot">{{$sc.Probed}} {{plural $sc.Probed "connect" "connects"}}{{if $sc.Refused}}, {{$sc.Refused}} {{plural $sc.Refused "address" "addresses"}} refused without one (local, or outside the node's allowlist){{end}} · {{$tls := sub (len $d.Results) $d.SSH}}{{$tls}} TLS {{plural $tls "endpoint" "endpoints"}}{{if $d.SSH}} and {{$d.SSH}} SSH {{plural $d.SSH "server" "servers"}}{{end}}, {{$d.New}} without a target</span>
 {{- if $d.Results}}
 <form method="post" action="/scans/{{$sc.ID}}/add">
   {{template "csrf" $p.CSRF}}
@@ -20,11 +20,19 @@
         <tr{{if .TargetID}} class="muted"{{end}}>
           <td class="chk m-lead" data-label="">{{if not .TargetID}}<label class="rowcheck"><input type="checkbox" name="id" value="{{.ID}}" aria-label="Select {{.Address}}:{{.Port}}"></label>{{end}}</td>
           <td data-label="Address" class="mono m-lead">{{.HostPort}}{{if ne (print .Protocol) "tls"}} <span class="tag">{{.Protocol}}</span>{{end}}</td>
+          {{- if eq (print .Protocol) "ssh"}}
+          <td data-label="Software" class="mono small wrap-any">{{if .Software}}{{.Software}}{{else}}—{{end}}</td>
+          <td data-label="SANs" class="hide-1140 muted">—</td>
+          <td data-label="Issuer" class="muted">—</td>
+          <td data-label="Expires" class="muted">—</td>
+          <td data-label="TLS" class="hide-890 muted">—</td>
+          {{- else}}
           <td data-label="Subject" class="strong wrap-any">{{if .SubjectCN}}{{.SubjectCN}}{{else}}—{{end}}{{if .SelfSigned}} <span class="pill off ml">self-signed</span>{{end}}</td>
           <td data-label="SANs" class="mono small hide-1140 wrap-any">{{if .SANs}}{{join .SANs ", "}}{{else}}—{{end}}</td>
           <td data-label="Issuer">{{.Issuer}}</td>
           <td data-label="Expires" class="mono">{{$dl := days $p.Now .NotAfter}}{{if lt $dl 0}}<span class="crit-t">expired</span>{{else}}{{date $p.Loc .NotAfter}}{{end}}</td>
           <td data-label="TLS" class="mono small hide-890">{{.TLSVersion}}</td>
+          {{- end}}
           <td data-label="Target">{{if .TargetID}}<a href="/targets/{{.TargetID}}">{{.TargetName}}</a>{{else}}<span class="muted">—</span>{{end}}</td>
         </tr>
       {{- end}}
@@ -36,6 +44,6 @@
   {{- end}}
 </form>
 {{- else if ne $sc.State "running"}}
-<section class="card"><div class="empty"><span class="h3">No TLS endpoints found</span><span>Nothing in these ranges answered with TLS on these ports{{if $sc.NodeName}} from node {{$sc.NodeName}}{{end}}.</span></div></section>
+<section class="card"><div class="empty"><span class="h3">No endpoints found</span><span>Nothing in these ranges answered with TLS or SSH on these ports{{if $sc.NodeName}} from node {{$sc.NodeName}}{{end}}.</span></div></section>
 {{- end}}
 {{end}}

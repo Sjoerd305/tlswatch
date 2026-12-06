@@ -37,7 +37,7 @@ func (s *Service) ProbeRequest(ctx context.Context, t Target, st config.Settings
 		Host: t.Host, Port: t.Port, Protocol: t.Protocol, ServerName: t.ServerName, Trust: t.Trust,
 		FirstOnly: !t.AllAddresses, Timeout: time.Duration(eff.TimeoutS) * time.Second, Retries: eff.Retries,
 		AllowLocal: st.General.AllowLocal, Now: s.Now,
-		Legacy: !t.SkipLegacy && (s.now().Sub(time.Unix(t.LegacyChecked, 0)) >= LegacyEvery-legacySlack || t.Grade == "" || t.GradeRules < check.GradeRules),
+		Legacy: !t.SkipLegacy && !t.IsSSH() && (s.now().Sub(time.Unix(t.LegacyChecked, 0)) >= LegacyEvery-legacySlack || t.Grade == "" || t.GradeRules < check.GradeRules),
 	}
 	if t.Trust == probe.TrustBundle {
 		p, err := s.BundlePool(ctx, t.BundleID)
@@ -605,7 +605,7 @@ func StatusOf(enabled, checked, failing, partial bool, open []check.Finding, ack
 		}
 		r := f.Severity.Rank()
 		if r >= check.Warning.Rank() {
-			if f.Kind != check.CertificateChanged && f.Kind != check.IssuerChanged {
+			if f.Kind != check.CertificateChanged && f.Kind != check.IssuerChanged && f.Kind != check.HostKeyChanged {
 				changeOnly = false
 			}
 			if i >= len(acked) || !acked[i] {

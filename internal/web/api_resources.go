@@ -56,7 +56,7 @@ type apiTarget struct {
 	Name           string       `json:"name"`
 	Host           string       `json:"host"`
 	Port           int          `json:"port"`
-	Protocol       string       `json:"protocol" doc:"tls, smtp, imap, pop3, ftp or postgres."`
+	Protocol       string       `json:"protocol" doc:"tls, smtp, imap, pop3, ftp, postgres or ssh. An ssh target has host keys and algorithms in the ssh_ fields and none of the certificate fields."`
 	ServerName     string       `json:"server_name" doc:"The SNI name sent; empty for none."`
 	Trust          string       `json:"trust" doc:"system, bundle or self-signed."`
 	BundleID       *int64       `json:"bundle_id" doc:"The CA bundle, with trust bundle."`
@@ -103,6 +103,32 @@ type apiTarget struct {
 	LastCheck      stamp        `json:"last_check"`
 	NextCheck      stamp        `json:"next_check"`
 	LastError      string       `json:"last_error"`
+	SSHKeys        []apiSSHKey  `json:"ssh_host_keys" doc:"With protocol ssh: the host keys the last check read."`
+	SSHPinned      []apiSSHKey  `json:"ssh_pinned_host_keys" doc:"With protocol ssh: the host keys the server must show; empty until the first check learns them. pin_source, pinned_by and pinned_at say where they came from."`
+	SSHAlgorithms  apiSSHAlgs   `json:"ssh_algorithms" doc:"With protocol ssh: the algorithms the server offered at the last check."`
+	SSHDisallowed  *[]string    `json:"ssh_disallowed" doc:"With protocol ssh: the target's own list of disallowed algorithms; null follows Settings › Defaults."`
+	SSHOffending   []string     `json:"ssh_disallowed_offered" doc:"The offered algorithms that the list in force disallows."`
+}
+
+type apiSSHKey struct {
+	Type        string `json:"type" doc:"The key type, for example ssh-ed25519."`
+	Bits        int    `json:"bits" doc:"The key size where the type has one (ssh-rsa); 0 otherwise or when pinned by fingerprint."`
+	Fingerprint string `json:"fingerprint" doc:"SHA256: followed by the unpadded base64 of the SHA-256 of the key, as ssh-keygen -l prints it."`
+}
+
+type apiSSHAlgs struct {
+	KeyExchange []string `json:"key_exchange"`
+	HostKey     []string `json:"host_key"`
+	Ciphers     []string `json:"ciphers"`
+	MACs        []string `json:"macs"`
+}
+
+func toAPISSHKeys(keys []check.SSHKey) []apiSSHKey {
+	out := make([]apiSSHKey, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, apiSSHKey{Type: k.Type, Bits: k.Bits, Fingerprint: k.Fingerprint})
+	}
+	return out
 }
 
 type apiEffective struct {
@@ -130,7 +156,17 @@ func toAPITarget(t core.Target, d config.Defaults, now time.Time) apiTarget {
 		FirstAddress: !t.AllAddresses, SkipConfig: t.SkipLegacy, Tags: nonNil(t.Tags), Notes: t.Notes, Enabled: t.Enabled,
 		CreatedAt: stamp(t.CreatedAt), CreatedBy: t.CreatedBy, UpdatedAt: stamp(t.UpdatedAt), Status: t.Status, DaysLeft: t.DaysLeft(now),
 		NotAfter: stamp(t.NotAfter), Fingerprint: t.CurrentFP, PinnedFP: t.PinnedFP, PinSource: t.PinSource, PinnedBy: t.PinBy, PinnedAt: stamp(t.PinnedAt), TLSVersion: t.TLSVersion, Grade: t.Grade, GradeReasons: nonNil(t.GradeReasons), PQ: t.PQ,
-		Addresses: t.AddressCount, LastCheck: stamp(t.LastCheck), NextCheck: stamp(t.NextCheck), LastError: t.LastError}
+		Addresses: t.AddressCount, LastCheck: stamp(t.LastCheck), NextCheck: stamp(t.NextCheck), LastError: t.LastError,
+		SSHKeys: toAPISSHKeys(t.SSHKeys), SSHPinned: toAPISSHKeys(t.SSHPinned), SSHOffending: []string{},
+		SSHAlgorithms: apiSSHAlgs{KeyExchange: nonNil(t.SSHAlgorithms.KeyExchange), HostKey: nonNil(t.SSHAlgorithms.HostKey),
+			Ciphers: nonNil(t.SSHAlgorithms.Ciphers), MACs: nonNil(t.SSHAlgorithms.MACs)}}
+	if t.IsSSH() {
+		a.SSHOffending = nonNil(t.SSHOffending(d))
+		if t.SSHDisallowed != nil {
+			list := append([]string{}, *t.SSHDisallowed...)
+			a.SSHDisallowed = &list
+		}
+	}
 	if t.RenewalSet {
 		a.Renewal = "manual"
 		if t.RenewalManaged {
@@ -151,7 +187,7 @@ type apiTargetInput struct {
 	Name           *string   `json:"name,omitempty" doc:"Defaults to the host."`
 	Host           *string   `json:"host,omitempty" doc:"A DNS name or IP address; required to add."`
 	Port           *int      `json:"port,omitempty" doc:"Defaults to the protocol's port."`
-	Protocol       *string   `json:"protocol,omitempty" doc:"tls (the default), smtp, imap, pop3, ftp or postgres."`
+	Protocol       *string   `json:"protocol,omitempty" doc:"tls (the default), smtp, imap, pop3, ftp, postgres or ssh. With ssh the certificate fields (server_name, trust, renewal, thresholds) are not used."`
 	ServerName     *string   `json:"server_name,omitempty" doc:"Defaults to a DNS host; follows the host when it changes along."`
 	Trust          *string   `json:"trust,omitempty" doc:"system (the default), bundle or self-signed."`
 	PinnedFP       *string   `json:"pinned_fingerprint,omitempty" doc:"With trust self-signed: pin this certificate by hand, as its SHA-256 in hex or as PEM, so no check (and no node) sets the baseline; null learns it again on the next check."`
@@ -176,13 +212,16 @@ type apiTargetInput struct {
 	Tags           *[]string `json:"tags,omitempty"`
 	Notes          *string   `json:"notes,omitempty"`
 	Enabled        *bool     `json:"enabled,omitempty"`
+	SSHPinned      *[]string `json:"ssh_pinned_host_keys,omitempty" doc:"With protocol ssh: pin these host keys by hand, each a SHA256 fingerprint or a public key line, so no check (and no node) sets the baseline; null or an empty list learns them again on the next check."`
+	SSHDisallowed  *[]string `json:"ssh_disallowed,omitempty" doc:"With protocol ssh: the target's own disallowed algorithms, in which * stands for any characters; an empty list allows everything and null follows Settings › Defaults."`
 }
 
 // targetNullable are the fields of apiTargetInput that take null: it
 // returns them to their default.
 var targetNullable = map[string]bool{"pinned_fingerprint": true, "name": true, "port": true, "server_name": true, "bundle_id": true, "node_id": true, "expected_issuer": true,
 	"warn_days": true, "crit_days": true, "warn_pct": true, "crit_pct": true, "renewal_pct": true, "interval_s": true, "timeout_s": true,
-	"retries": true, "debounce": true, "remind_warn_s": true, "remind_crit_s": true, "channel_ids": true, "tags": true, "notes": true}
+	"retries": true, "debounce": true, "remind_warn_s": true, "remind_crit_s": true, "channel_ids": true, "tags": true, "notes": true,
+	"ssh_pinned_host_keys": true, "ssh_disallowed": true}
 
 // apiFieldName maps the form fields Validate reports to the API's.
 func apiFieldName(k string) string {
@@ -191,6 +230,8 @@ func apiFieldName(k string) string {
 		return "server_name"
 	case "trust_mode":
 		return "trust"
+	case "ssh_pin":
+		return "ssh_pinned_host_keys"
 	}
 	return k
 }
@@ -285,6 +326,30 @@ func (s *Server) applyTargetInput(r *http.Request, t *core.Target, in apiTargetI
 		}
 		if fp != t.PinnedFP || t.PinSource != core.PinManual && fp != "" {
 			t.SetPin = &fp
+		}
+	}
+	if _, ok := raw["ssh_pinned_host_keys"]; ok {
+		var lines []string
+		if in.SSHPinned != nil {
+			lines = *in.SSHPinned
+		}
+		switch keys, err := core.ParseSSHPin(strings.Join(lines, "\n")); {
+		case err != nil:
+			errs["ssh_pinned_host_keys"] = err.Error()
+		case t.Protocol != probe.SSH && len(keys) > 0:
+			errs["ssh_pinned_host_keys"] = "only with protocol ssh"
+		case t.Protocol == probe.SSH && (check.SSHKeySetID(keys) != check.SSHKeySetID(t.SSHPinned) || len(keys) != len(t.SSHPinned) || t.PinSource != core.PinManual && len(keys) > 0):
+			t.SetSSHPin = &keys
+		}
+	}
+	if _, ok := raw["ssh_disallowed"]; ok {
+		t.SSHDisallowed = nil
+		if in.SSHDisallowed != nil {
+			if t.Protocol != probe.SSH {
+				errs["ssh_disallowed"] = "only with protocol ssh"
+			}
+			list := check.ParseSSHList(strings.Join(*in.SSHDisallowed, "\n"))
+			t.SSHDisallowed = &list
 		}
 	}
 	if _, ok := raw["expected_issuer"]; ok {

@@ -1,7 +1,9 @@
 package probe
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -26,13 +28,25 @@ const (
 // STARTTLS and SIP over TLS.
 var DefaultScanPorts = []int{443, 8443, 636, 993, 995, 465, 587, 5061}
 
-// ScanProtocol is how a scan starts TLS on port: STARTTLS on the SMTP
-// ports 25 and 587, implicit TLS on any other.
+// ScanProtocol is what a scan speaks first on port: SSH on 22, STARTTLS
+// on the SMTP ports 25 and 587, implicit TLS on any other. An SSH server
+// on another port is found all the same: it greets a TLS handshake with
+// its identification line, and the scan then reads it as SSH.
 func ScanProtocol(port int) Protocol {
-	if port == 25 || port == 587 {
+	switch port {
+	case 22:
+		return SSH
+	case 25, 587:
 		return SMTP
 	}
 	return TLS
+}
+
+// sshGreeting reports a TLS handshake that failed because the server
+// sent an SSH identification line instead of a TLS record.
+func sshGreeting(err error) bool {
+	var rh tls.RecordHeaderError
+	return errors.As(err, &rh) && bytes.HasPrefix(rh.RecordHeader[:], []byte("SSH-"))
 }
 
 // ScanRequest is one scan, or one chunk of one: every address of
@@ -51,13 +65,17 @@ type ScanRequest struct {
 	Progress func(ScanResult)
 }
 
-// ScanHit is an address and port that completed a TLS handshake.
+// ScanHit is an address and port that completed a TLS handshake, or that
+// answered as an SSH server (Protocol SSH, with Software and no chain).
 type ScanHit struct {
 	IP         string
 	Port       int
 	Protocol   Protocol
 	TLSVersion string
 	Chain      []*x509.Certificate // as presented, leaf first
+	// Software is an SSH server's identification line
+	// ("SSH-2.0-OpenSSH_9.9").
+	Software string
 }
 
 // ScanResult is what a scan found: the endpoints that answered with TLS,
@@ -79,7 +97,10 @@ var ErrScanTooLarge = errors.New("scan too large")
 // Scan connects to every address and port of req at a fixed rate, does the
 // TLS handshake (STARTTLS on 25 and 587) and records each endpoint that
 // answered with its chain. The chain is not verified and no SNI is sent:
-// a scan finds what an address serves by default.
+// a scan finds what an address serves by default. On port 22, and on a
+// port whose server answered the handshake with an SSH greeting, it reads
+// the SSH identification line and key exchange offer instead, and closes
+// before any key exchange.
 func Scan(ctx context.Context, req ScanRequest) (ScanResult, error) {
 	if len(req.Addresses) > MaxScanAddresses || len(req.Ports) > MaxScanPorts {
 		return ScanResult{}, fmt.Errorf("%w: at most %d addresses and %d ports", ErrScanTooLarge, MaxScanAddresses, MaxScanPorts)
@@ -168,12 +189,32 @@ func Scan(ctx context.Context, req ScanRequest) (ScanResult, error) {
 				defer func() { <-slots }()
 				r := Request{Host: addr.String(), Port: port, Protocol: ScanProtocol(port), Trust: TrustSelfSigned,
 					Timeout: timeout, AllowLocal: req.AllowLocal, Allow: req.Allow, Now: req.Now}
-				a, err := probeOnce(ctx, r, ip)
-				if err != nil || !a.OK {
+				ssh := r.Protocol == SSH
+				if !ssh {
+					a, err := probeOnce(ctx, r, ip)
+					if err == nil && a.OK {
+						mu.Lock()
+						res.Hits = append(res.Hits, ScanHit{IP: a.IP, Port: port, Protocol: r.Protocol, TLSVersion: a.TLSVersion, Chain: a.Chain})
+						mu.Unlock()
+						return
+					}
+					// One more connect, for a server that showed itself
+					// to be SSH.
+					if ssh = r.Protocol == TLS && sshGreeting(err); ssh {
+						mu.Lock()
+						res.Probed++
+						mu.Unlock()
+					}
+				}
+				if !ssh {
+					return
+				}
+				init, _, err := sshKexInit(ctx, r, ip)
+				if err != nil {
 					return
 				}
 				mu.Lock()
-				res.Hits = append(res.Hits, ScanHit{IP: a.IP, Port: port, Protocol: r.Protocol, TLSVersion: a.TLSVersion, Chain: a.Chain})
+				res.Hits = append(res.Hits, ScanHit{IP: ip.String(), Port: port, Protocol: SSH, Software: init.banner})
 				mu.Unlock()
 			}()
 		}

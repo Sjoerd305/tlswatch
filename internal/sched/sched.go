@@ -40,6 +40,8 @@ type NodeProber interface {
 	// Probe runs a probe on the node and waits for its result; it fails
 	// with core.ErrNodeOffline when the node is offline.
 	Probe(ctx context.Context, nodeID int64, req probe.Request) (probe.Result, error)
+	// ProbeSSH runs the probe of an SSH target on the node, as Probe does.
+	ProbeSSH(ctx context.Context, nodeID int64, req probe.Request) (probe.SSHResult, error)
 	// Scan runs one chunk of a discovery scan on the node.
 	Scan(ctx context.Context, nodeID int64, req probe.ScanRequest) (probe.ScanResult, error)
 	// FetchCRL fetches a CRL on the node and returns its bytes.
@@ -66,8 +68,9 @@ type Scheduler struct {
 	Log  *slog.Logger
 	Now  func() time.Time
 	// Probe and Scan are replaceable in tests.
-	Probe func(ctx context.Context, req probe.Request) probe.Result
-	Scan  func(ctx context.Context, req probe.ScanRequest) (probe.ScanResult, error)
+	Probe    func(ctx context.Context, req probe.Request) probe.Result
+	ProbeSSH func(ctx context.Context, req probe.Request) probe.SSHResult
+	Scan     func(ctx context.Context, req probe.ScanRequest) (probe.ScanResult, error)
 	// PruneSessions removes expired sessions and tokens; run hourly with
 	// the retention.
 	PruneSessions func(ctx context.Context) error
@@ -580,6 +583,9 @@ func (s *Scheduler) checkTarget(ctx context.Context, id int64, legacy bool) (cor
 	if err != nil {
 		return t, err
 	}
+	if t.IsSSH() {
+		return s.checkSSH(ctx, t, req)
+	}
 	req.Legacy = req.Legacy || legacy && !t.SkipLegacy
 	var r probe.Result
 	if t.NodeID != 0 {
@@ -618,6 +624,42 @@ func (s *Scheduler) checkTarget(ctx context.Context, id int64, legacy bool) (cor
 		"dns_error", r.DNSError, "ms", r.Duration.Milliseconds()}, sum.LogAttrs()...)
 	s.Log.Info("checked", attrs...)
 	return s.Core.Target(ctx, id)
+}
+
+// checkSSH is checkTarget for an SSH target: the same schedule, another
+// probe, and no certificates, CRLs or configuration test.
+func (s *Scheduler) checkSSH(ctx context.Context, t core.Target, req probe.Request) (core.Target, error) {
+	var r probe.SSHResult
+	if t.NodeID != 0 {
+		if s.Nodes == nil {
+			return t, core.ErrNodeOffline
+		}
+		var err error
+		if r, err = s.Nodes.ProbeSSH(ctx, t.NodeID, req); err != nil {
+			return t, err
+		}
+	} else {
+		pf := probe.ProbeSSH
+		if s.ProbeSSH != nil {
+			pf = s.ProbeSSH
+		}
+		r = pf(ctx, req)
+	}
+	if ctx.Err() != nil {
+		return t, ctx.Err()
+	}
+	sum, err := s.Core.ApplySSH(ctx, t, r)
+	if err != nil {
+		return t, err
+	}
+	s.statMu.Lock()
+	s.lastCheck = s.now()
+	s.checks++
+	s.statMu.Unlock()
+	attrs := append([]any{"target_id", t.ID, "target", t.Name, "endpoint", t.HostPort(), "protocol", "ssh", "node_id", t.NodeID, "addresses", len(r.Addresses),
+		"dns_error", r.DNSError, "ms", r.Duration.Milliseconds()}, sum.LogAttrs()...)
+	s.Log.Info("checked", attrs...)
+	return s.Core.Target(ctx, t.ID)
 }
 
 // CheckNow probes one target right away and returns its new state. A check

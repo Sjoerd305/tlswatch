@@ -426,6 +426,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		v.Set(k, trimPct(v.Get(k)))
 		return n(k)
 	}
+	_, sshList := parseSSHListForm(v)
 	d := config.Defaults{
 		Manual:        config.Thresholds{WarnDays: n("manual_warn"), CritDays: n("manual_crit"), WarnPct: pct("manual_warn_pct"), CritPct: pct("manual_crit_pct")},
 		Managed:       config.Thresholds{WarnDays: n("managed_warn"), CritDays: n("managed_crit"), WarnPct: pct("managed_warn_pct"), CritPct: pct("managed_crit_pct")},
@@ -441,6 +442,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		DigestEnabled: v.Get("digest_enabled") == "1",
 		DigestWeekday: n("digest_weekday"),
 		DigestHour:    n("digest_hour"),
+		SSHDisallowed: sshList,
 	}
 	if cur.Locked("workers") {
 		d.Workers = cur.Defaults.Workers
@@ -468,8 +470,8 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.Core.Audit(r.Context(), user(r).Email, "settings.defaults", "defaults", fmt.Sprintf("manual=%d/%d %d%%/%d%% managed=%d/%d %d%%/%d%% interval=%s workers=%d retention=%d digest=%v",
-		d.Manual.WarnDays, d.Manual.CritDays, d.Manual.WarnPct, d.Manual.CritPct, d.Managed.WarnDays, d.Managed.CritDays, d.Managed.WarnPct, d.Managed.CritPct, durationLabel(d.IntervalS), d.Workers, d.RetentionDays, d.DigestEnabled))
+	s.Core.Audit(r.Context(), user(r).Email, "settings.defaults", "defaults", fmt.Sprintf("manual=%d/%d %d%%/%d%% managed=%d/%d %d%%/%d%% interval=%s workers=%d retention=%d digest=%v ssh_disallowed=%d",
+		d.Manual.WarnDays, d.Manual.CritDays, d.Manual.WarnPct, d.Manual.CritPct, d.Managed.WarnDays, d.Managed.CritDays, d.Managed.WarnPct, d.Managed.CritPct, durationLabel(d.IntervalS), d.Workers, d.RetentionDays, d.DigestEnabled, len(d.SSHDisallowed)))
 	s.Sched.Reload()
 	s.back(w, r, "/settings/defaults", "Defaults saved. Targets with their own values keep them.", "ok")
 }

@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/config"
 	"github.com/sjoerd305/tlswatch/internal/core"
@@ -901,7 +903,8 @@ func TestScanOnNode(t *testing.T) {
 			ip = "10.9.9.9"
 		}
 		return probe.ScanResult{Probed: len(req.Addresses) * len(req.Ports), Refused: 1,
-			Hits: []probe.ScanHit{{IP: ip, Port: 443, Protocol: probe.TLS, TLSVersion: "TLS 1.3", Chain: []*x509.Certificate{cert}}}}, nil
+			Hits: []probe.ScanHit{{IP: ip, Port: 443, Protocol: probe.TLS, TLSVersion: "TLS 1.3", Chain: []*x509.Certificate{cert}},
+				{IP: ip, Port: 8443, Protocol: probe.SSH, Software: "SSH-2.0-OpenSSH_9.9"}}}, nil
 	}
 	n := e.enrolled(t, c)
 	if !n.CanScan() {
@@ -917,7 +920,8 @@ func TestScanOnNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Probed != 4 || res.Refused != 1 || len(res.Hits) != 1 || res.Hits[0].IP != "10.0.3.5" || probe.Fingerprint(res.Hits[0].Chain[0]) != probe.Fingerprint(cert) {
+	if res.Probed != 4 || res.Refused != 1 || len(res.Hits) != 2 || res.Hits[0].IP != "10.0.3.5" || probe.Fingerprint(res.Hits[0].Chain[0]) != probe.Fingerprint(cert) ||
+		res.Hits[1].Protocol != probe.SSH || res.Hits[1].Software != "SSH-2.0-OpenSSH_9.9" || res.Hits[1].Port != 8443 {
 		t.Fatalf("result: %+v", res)
 	}
 	if got := seen.Load().(probe.ScanRequest); got.Allow == nil || len(got.Addresses) != 2 || got.Rate != 50 {
@@ -930,6 +934,35 @@ func TestScanOnNode(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A scan hit decodes by its kind: an SSH hit needs an identification line
+// and no chain, a TLS hit a chain, and the protocol of a TLS hit follows
+// from its port.
+func TestScanHitDecode(t *testing.T) {
+	cert := selfSigned(t, "app.internal.example")
+	j := ScanJob{Addresses: []string{"10.0.3.5"}, Ports: []int{22, 587, 2222}}
+	ok := ScanResult{Hits: []ScanHit{
+		{IP: "10.0.3.5", Port: 2222, Protocol: probe.SSH, Software: "SSH-2.0-dropbear\x00"},
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.TLS, Chain: [][]byte{cert.Raw}},
+		{IP: "10.0.3.5", Port: 587, Protocol: probe.TLS, Chain: [][]byte{cert.Raw}},
+	}}
+	res, err := ok.Decode(j)
+	if err != nil || len(res.Hits) != 3 {
+		t.Fatalf("%+v: %v", res, err)
+	}
+	if res.Hits[0].Protocol != probe.SSH || !strings.HasPrefix(res.Hits[0].Software, "SSH-2.0-dropbear") || res.Hits[1].Protocol != probe.TLS || res.Hits[2].Protocol != probe.SMTP {
+		t.Fatalf("protocols: %+v", res.Hits)
+	}
+	for _, bad := range []ScanHit{
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.SSH, Software: "220 ftp"},
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.SSH, Software: "SSH-2.0-x", Chain: [][]byte{cert.Raw}},
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.TLS},
+	} {
+		if _, err := (ScanResult{Hits: []ScanHit{bad}}).Decode(j); err == nil {
+			t.Errorf("%+v was taken", bad)
+		}
 	}
 }
 
@@ -1065,5 +1098,88 @@ func TestStapleCrossesTheWire(t *testing.T) {
 	}
 	if a := back.Addresses[0]; a.Group != "X25519MLKEM768" || !a.PQChecked || !a.PQ {
 		t.Fatalf("post-quantum verdict lost: %+v", a)
+	}
+}
+
+// An SSH probe runs on a node as a job of its own kind: the request
+// crosses, the node's address rules bound it, and the server describes the
+// host keys from their bytes itself.
+func TestSSHOnNode(t *testing.T) {
+	e := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := e.client(t, "v1.2.0")
+	var seen atomic.Value
+	bad := atomic.Bool{}
+	c.ProbeSSH = func(_ context.Context, req probe.Request) probe.SSHResult {
+		seen.Store(req)
+		key := probe.SSHHostKey{Type: "ssh-ed25519", Fingerprint: "SHA256:whatever-the-node-says", Key: sshPub.Marshal()}
+		if bad.Load() {
+			key.Key = []byte("not a key")
+		}
+		return probe.SSHResult{Host: req.Host, Port: req.Port, Duration: 40 * time.Millisecond, Addresses: []probe.SSHAddress{{
+			IP: "10.0.3.5", OK: true, Banner: "SSH-2.0-Open\x00SSH", StrictKex: true, KeysChecked: true, HostKeys: []probe.SSHHostKey{key},
+			Algorithms: probe.SSHAlgorithms{KeyExchange: []string{"curve25519-sha256"}, HostKey: []string{"ssh-ed25519", "ssh-foo"},
+				Ciphers: []string{"aes256-ctr"}, MACs: []string{"hmac-sha2-256"}},
+			Unread: []probe.SSHUnreadKey{{Type: "ssh-foo", Error: "this version of tlswatch cannot read keys of this type"}},
+		}, {IP: "10.0.3.6", ErrorKind: probe.ErrConnect, Error: "connection refused"}}}
+	}
+	n := e.enrolled(t, c)
+	if !n.CanSSH() {
+		t.Fatalf("facts do not list the ssh kind: %+v", n.Facts.Kinds)
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+
+	req := probe.Request{Host: "bastion.internal.example", Port: 2222, Protocol: probe.SSH, FirstOnly: true, Timeout: 3 * time.Second, Retries: 1, AllowLocal: true}
+	sctx, scancel := context.WithTimeout(ctx, 10*time.Second)
+	defer scancel()
+	res, err := e.disp.ProbeSSH(sctx, n.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Host != req.Host || res.Port != 2222 || res.StartedAt.IsZero() || len(res.Addresses) != 2 {
+		t.Fatalf("result: %+v", res)
+	}
+	a := res.Addresses[0]
+	if !a.OK || !a.StrictKex || !a.KeysChecked || a.Banner != "SSH-2.0-Open?SSH" || len(a.Unread) != 1 || a.Algorithms.HostKey[1] != "ssh-foo" {
+		t.Fatalf("address: %+v", a)
+	}
+	if len(a.HostKeys) != 1 || a.HostKeys[0].Fingerprint != ssh.FingerprintSHA256(sshPub) || a.HostKeys[0].Type != "ssh-ed25519" {
+		t.Fatalf("the server did not take the fingerprint from the key itself: %+v", a.HostKeys)
+	}
+	if b := res.Addresses[1]; b.OK || b.ErrorKind != probe.ErrConnect || b.Error != "connection refused" {
+		t.Fatalf("failed address: %+v", b)
+	}
+	got := seen.Load().(probe.Request)
+	if got.Host != req.Host || got.Port != 2222 || !got.FirstOnly || got.Timeout != 3*time.Second || got.Retries != 1 || got.Allow == nil || got.AllowLocal {
+		t.Fatalf("node request: %+v", got)
+	}
+
+	// A key that does not parse fails the job; it is not stored as told.
+	bad.Store(true)
+	if _, err := e.disp.ProbeSSH(sctx, n.ID, req); err == nil || !strings.Contains(err.Error(), "host key") {
+		t.Fatalf("bad key: %v", err)
+	}
+
+	// A node from before SSH targets is refused before anything is queued.
+	if _, err := e.core.DB.W.Exec("UPDATE nodes SET facts = '{\"kinds\":[\"probe\",\"scan\",\"crl\"]}' WHERE id = ?", n.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.disp.Refresh(ctx, n.ID)
+	if _, err := e.disp.ProbeSSH(sctx, n.ID, req); !errors.Is(err, core.ErrNodeNoSSH) {
+		t.Fatalf("old node: %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/core"
@@ -40,12 +41,13 @@ const (
 	KindUpdate = "update"
 	KindScan   = core.KindScan
 	KindCRL    = core.KindCRL
+	KindSSH    = core.KindSSH
 )
 
 // Kinds are the job kinds this version runs, reported in the facts so the
 // server sends a node nothing it cannot do. Every node runs the first
 // three; an older node, whose facts list none, runs no others.
-var Kinds = []string{KindProbe, KindCancel, KindUpdate, KindScan, KindCRL}
+var Kinds = []string{KindProbe, KindCancel, KindUpdate, KindScan, KindCRL, KindSSH}
 
 // ErrUnsupported is the answer of a node to a job kind it does not know.
 const ErrUnsupported = "unsupported kind"
@@ -99,6 +101,138 @@ type Job struct {
 	Update *UpdateJob `json:"update,omitempty"`
 	Scan   *ScanJob   `json:"scan,omitempty"`
 	CRL    *CRLJob    `json:"crl,omitempty"`
+	SSH    *SSHJob    `json:"ssh,omitempty"`
+}
+
+// SSHJob is the probe of an SSH target: the endpoint and how hard to try.
+// The node resolves the host itself.
+type SSHJob struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	FirstOnly  bool   `json:"first_only,omitempty"`
+	TimeoutMS  int64  `json:"timeout_ms"`
+	Retries    int    `json:"retries"`
+	AllowLocal bool   `json:"allow_local,omitempty"`
+}
+
+// NewSSHJob converts a probe request for the wire.
+func NewSSHJob(req probe.Request) *SSHJob {
+	return &SSHJob{Host: req.Host, Port: req.Port, FirstOnly: req.FirstOnly, TimeoutMS: req.Timeout.Milliseconds(),
+		Retries: req.Retries, AllowLocal: req.AllowLocal}
+}
+
+// Request is the probe request a node runs for the job.
+func (j SSHJob) Request() probe.Request {
+	return probe.Request{Host: j.Host, Port: j.Port, Protocol: probe.SSH, FirstOnly: j.FirstOnly,
+		Timeout: time.Duration(j.TimeoutMS) * time.Millisecond, Retries: j.Retries, AllowLocal: j.AllowLocal}
+}
+
+// sshKeyTypes is how many key exchanges the timeout of a job allows for:
+// one per host key type, of which a server has a handful.
+const sshKeyTypes = 6
+
+// Timeout is how long the server waits for a leased SSH probe: the
+// target's timeout for every attempt at the offer and at each host key,
+// and slack for the round trip.
+func (j SSHJob) Timeout() time.Duration {
+	d := time.Duration(j.TimeoutMS) * time.Millisecond
+	return d*time.Duration((j.Retries+1)*(1+sshKeyTypes)) + 30*time.Second
+}
+
+// SSHResult is the result of an SSH probe on the wire.
+type SSHResult struct {
+	DurationMS  int64        `json:"duration_ms"`
+	DNSError    string       `json:"dns_error,omitempty"`
+	Addresses   []SSHAddress `json:"addresses"`
+	SkippedIPv6 []string     `json:"skipped_ipv6,omitempty"`
+}
+
+// SSHAddress is the result for one resolved address. The host keys travel
+// in SSH wire format; the server describes them itself.
+type SSHAddress struct {
+	IP          string               `json:"ip"`
+	OK          bool                 `json:"ok"`
+	ErrorKind   probe.ErrorKind      `json:"error_kind,omitempty"`
+	Error       string               `json:"error,omitempty"`
+	Banner      string               `json:"banner,omitempty"`
+	KeyExchange []string             `json:"key_exchange,omitempty"`
+	HostKey     []string             `json:"host_key,omitempty"`
+	Ciphers     []string             `json:"ciphers,omitempty"`
+	MACs        []string             `json:"macs,omitempty"`
+	StrictKex   bool                 `json:"strict_kex,omitempty"`
+	HostKeys    [][]byte             `json:"host_keys,omitempty"`
+	Unread      []probe.SSHUnreadKey `json:"unread,omitempty"`
+	KeysChecked bool                 `json:"keys_checked,omitempty"`
+	DurationMS  int64                `json:"duration_ms"`
+}
+
+// EncodeSSHResult converts an SSH probe result for the wire.
+func EncodeSSHResult(r probe.SSHResult) *SSHResult {
+	out := &SSHResult{DurationMS: r.Duration.Milliseconds(), DNSError: r.DNSError, SkippedIPv6: r.SkippedIPv6, Addresses: []SSHAddress{}}
+	for _, a := range r.Addresses {
+		w := SSHAddress{IP: a.IP, OK: a.OK, ErrorKind: a.ErrorKind, Error: a.Error, Banner: a.Banner,
+			KeyExchange: a.Algorithms.KeyExchange, HostKey: a.Algorithms.HostKey, Ciphers: a.Algorithms.Ciphers, MACs: a.Algorithms.MACs,
+			StrictKex: a.StrictKex, Unread: a.Unread, KeysChecked: a.KeysChecked, DurationMS: a.Duration.Milliseconds()}
+		for _, k := range a.HostKeys {
+			w.HostKeys = append(w.HostKeys, k.Key)
+		}
+		out.Addresses = append(out.Addresses, w)
+	}
+	return out
+}
+
+// Bounds on what a node may report of one address, as the probe itself
+// bounds what a server sends.
+const (
+	sshNamesMax = 512
+	sshKeysMax  = 16
+)
+
+// Decode turns a wire result back into the SSH probe result for req. The
+// names and texts are clipped and the keys parsed here, so the fingerprint
+// stored is the server's own reading of the key.
+func (p SSHResult) Decode(req probe.Request, started time.Time) (probe.SSHResult, error) {
+	r := probe.SSHResult{Host: req.Host, Port: req.Port, StartedAt: started,
+		Duration: time.Duration(p.DurationMS) * time.Millisecond, DNSError: core.Clip(p.DNSError, core.TextMax)}
+	for _, ip := range p.SkippedIPv6 {
+		if len(r.SkippedIPv6) < len(p.Addresses)+16 {
+			r.SkippedIPv6 = append(r.SkippedIPv6, core.Clip(ip, core.ShortMax))
+		}
+	}
+	names := func(in []string) []string {
+		var out []string
+		for _, n := range in {
+			if len(out) == sshNamesMax {
+				break
+			}
+			out = append(out, probe.Printable(n, 64))
+		}
+		return out
+	}
+	for _, w := range p.Addresses {
+		if _, err := netip.ParseAddr(w.IP); err != nil {
+			return r, fmt.Errorf("address %q: %w", core.Clip(w.IP, core.ShortMax), err)
+		}
+		a := probe.SSHAddress{IP: w.IP, OK: w.OK, ErrorKind: w.ErrorKind, Error: core.Clip(w.Error, core.TextMax),
+			Banner: probe.Printable(w.Banner, 255), StrictKex: w.StrictKex, KeysChecked: w.KeysChecked,
+			Duration:   time.Duration(w.DurationMS) * time.Millisecond,
+			Algorithms: probe.SSHAlgorithms{KeyExchange: names(w.KeyExchange), HostKey: names(w.HostKey), Ciphers: names(w.Ciphers), MACs: names(w.MACs)}}
+		if len(w.HostKeys) > sshKeysMax || len(w.Unread) > sshKeysMax {
+			return r, fmt.Errorf("address %s: too many host keys", w.IP)
+		}
+		for _, b := range w.HostKeys {
+			k, err := probe.ParseSSHKeyBytes(b)
+			if err != nil {
+				return r, fmt.Errorf("address %s: host key: %w", w.IP, err)
+			}
+			a.HostKeys = append(a.HostKeys, k)
+		}
+		for _, u := range w.Unread {
+			a.Unread = append(a.Unread, probe.SSHUnreadKey{Type: probe.Printable(u.Type, 64), Error: core.Clip(u.Error, core.TextMax)})
+		}
+		r.Addresses = append(r.Addresses, a)
+	}
+	return r, nil
 }
 
 // CRLJob asks a node to fetch the CRL at URL and return its bytes; the
@@ -159,37 +293,55 @@ type ScanResult struct {
 	Refused int       `json:"refused"`
 }
 
-// ScanHit is one endpoint that answered with TLS.
+// ScanHit is one endpoint that answered with TLS, or with SSH (protocol
+// ssh, its identification line in software and no chain). A server from
+// before SSH discovery ignores software and refuses a hit without a chain;
+// nodes follow the server's version, so a node never sends one to it.
 type ScanHit struct {
 	IP         string         `json:"ip"`
 	Port       int            `json:"port"`
 	Protocol   probe.Protocol `json:"protocol"`
 	TLSVersion string         `json:"tls_version"`
 	Chain      [][]byte       `json:"chain"`
+	Software   string         `json:"software,omitempty"`
 }
 
 // EncodeScan converts a scan result for the wire.
 func EncodeScan(r probe.ScanResult) *ScanResult {
 	out := &ScanResult{Probed: r.Probed, Refused: r.Refused, Hits: []ScanHit{}}
 	for _, h := range r.Hits {
-		out.Hits = append(out.Hits, ScanHit{IP: h.IP, Port: h.Port, Protocol: h.Protocol, TLSVersion: h.TLSVersion, Chain: der(h.Chain)})
+		out.Hits = append(out.Hits, ScanHit{IP: h.IP, Port: h.Port, Protocol: h.Protocol, TLSVersion: h.TLSVersion, Chain: der(h.Chain), Software: h.Software})
 	}
 	return out
 }
 
-// Decode turns a wire scan result back, refusing a hit without a
-// certificate or on an address or port the chunk did not ask for.
+// Decode turns a wire scan result back, refusing a TLS hit without a
+// certificate, an SSH hit without an identification line, and a hit on an
+// address or port the chunk did not ask for.
 func (s ScanResult) Decode(j ScanJob) (probe.ScanResult, error) {
 	out := probe.ScanResult{Probed: s.Probed, Refused: s.Refused}
 	for _, h := range s.Hits {
 		if !slices.Contains(j.Addresses, h.IP) || !slices.Contains(j.Ports, h.Port) {
 			return out, fmt.Errorf("hit %s:%d was not asked for", h.IP, h.Port)
 		}
+		if h.Protocol == probe.SSH {
+			if !strings.HasPrefix(h.Software, "SSH-") || len(h.Chain) > 0 {
+				return out, fmt.Errorf("hit %s:%d: not an SSH identification line", h.IP, h.Port)
+			}
+			out.Hits = append(out.Hits, probe.ScanHit{IP: h.IP, Port: h.Port, Protocol: probe.SSH, Software: probe.Printable(h.Software, 255)})
+			continue
+		}
 		chain, err := parseChain(h.Chain)
 		if err != nil || len(chain) == 0 {
 			return out, fmt.Errorf("hit %s:%d: no usable chain", h.IP, h.Port)
 		}
-		out.Hits = append(out.Hits, probe.ScanHit{IP: h.IP, Port: h.Port, Protocol: probe.ScanProtocol(h.Port), TLSVersion: core.Clip(h.TLSVersion, core.ShortMax), Chain: chain})
+		// The protocol follows from the port, as the scan chose it; a
+		// handshake on 22 is TLS all the same.
+		proto := probe.ScanProtocol(h.Port)
+		if proto == probe.SSH {
+			proto = probe.TLS
+		}
+		out.Hits = append(out.Hits, probe.ScanHit{IP: h.IP, Port: h.Port, Protocol: proto, TLSVersion: core.Clip(h.TLSVersion, core.ShortMax), Chain: chain})
 	}
 	return out, nil
 }
@@ -255,6 +407,7 @@ type Result struct {
 	Probe *ProbeResult `json:"probe,omitempty"`
 	Scan  *ScanResult  `json:"scan,omitempty"`
 	CRL   []byte       `json:"crl,omitempty"` // KindCRL: the CRL as fetched
+	SSH   *SSHResult   `json:"ssh,omitempty"`
 }
 
 // ProbeResult is a probe result with the chains as DER (base64 in JSON).

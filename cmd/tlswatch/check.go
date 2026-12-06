@@ -34,6 +34,9 @@ type checkResult struct {
 	Addresses  []checkAddress `json:"addresses"`
 	Findings   []checkFinding `json:"findings"`
 	DNSError   string         `json:"dns_error,omitempty"`
+	// Software is an SSH server's identification line, set only where
+	// tlswatch scan shows an SSH endpoint among the others.
+	Software string `json:"-"`
 }
 
 // checkOther is an other certificate an address serves.
@@ -86,6 +89,13 @@ type checkFinding struct {
 type checkRun struct {
 	req        probe.Request
 	warn, crit int
+	// For -protocol ssh: the host keys the endpoint must serve (none: no
+	// pin) and the disallowed algorithms.
+	sshPin        []check.SSHKey
+	sshDisallowed []string
+	// graded is false with -no-config-test: an SSH check leaves the grade
+	// out of the report and the exit code.
+	graded bool
 }
 
 // errUsage reports a command line error already explained on stderr.
@@ -105,6 +115,9 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if run.req.Protocol == probe.SSH {
+		return checkSSHCmd(run, stdout)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	r := probe.Probe(ctx, run.req)
@@ -123,7 +136,7 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 func parseCheck(args []string, stderr io.Writer) (checkRun, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	protocol := fs.String("protocol", "tls", "tls, smtp, imap, pop3, ftp or postgres")
+	protocol := fs.String("protocol", "tls", "tls, smtp, imap, pop3, ftp, postgres or ssh")
 	servername := fs.String("servername", "", "server name for SNI and verification (default: the host when it is a DNS name)")
 	caFile := fs.String("ca-file", "", "PEM bundle to verify against instead of the system store")
 	insecure := fs.Bool("insecure", false, "do not verify the chain (self-signed endpoints)")
@@ -134,7 +147,9 @@ func parseCheck(args []string, stderr io.Writer) (checkRun, error) {
 	allowLocal := fs.Bool("allow-local", true, "allow loopback and link-local addresses")
 	noConfig := fs.Bool("no-config-test", false, "skip the configuration test (SSL 3.0, TLS 1.0 and 1.1, weak cipher suites, the grade)")
 	noLegacy := fs.Bool("no-legacy", false, "alias of -no-config-test")
-	if err := fs.Parse(reorder(args, map[string]bool{"protocol": true, "servername": true, "ca-file": true, "warn": true, "crit": true, "timeout": true})); err != nil {
+	hostKeys := fs.String("host-keys", "", "ssh: file with the host keys the server must serve, as ssh-keygen -l lines, .pub files or known_hosts lines")
+	disallowed := fs.String("disallowed", strings.Join(check.DefaultSSHDisallowed, ","), "ssh: algorithms the server must not offer, comma-separated; * stands for any characters")
+	if err := fs.Parse(reorder(args, map[string]bool{"protocol": true, "servername": true, "ca-file": true, "warn": true, "crit": true, "timeout": true, "host-keys": true, "disallowed": true})); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return checkRun{}, err
 		}
@@ -148,9 +163,30 @@ func parseCheck(args []string, stderr io.Writer) (checkRun, error) {
 	if err != nil {
 		return checkRun{}, err
 	}
+	// A flag of the other kind of endpoint is a mistake, not something to
+	// ignore silently.
+	var wrong string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "servername", "ca-file", "insecure", "warn", "crit":
+			if proto == probe.SSH && wrong == "" {
+				wrong = "-" + f.Name + " applies to certificates, not to -protocol ssh"
+			}
+		case "host-keys", "disallowed":
+			if proto != probe.SSH && wrong == "" {
+				wrong = "-" + f.Name + " applies to -protocol ssh only"
+			}
+		}
+	})
+	if wrong != "" {
+		return checkRun{}, errors.New(wrong)
+	}
 	host, port, err := splitEndpoint(fs.Arg(0), probe.DefaultPort(proto))
 	if err != nil {
 		return checkRun{}, err
+	}
+	if proto == probe.SSH {
+		return parseCheckSSH(host, port, *timeout, *first, *allowLocal, !*noLegacy && !*noConfig, *hostKeys, *disallowed)
 	}
 	sni := *servername
 	if sni == "" && net.ParseIP(host) == nil {
@@ -168,6 +204,28 @@ func parseCheck(args []string, stderr io.Writer) (checkRun, error) {
 		req.Trust = probe.TrustBundle
 	}
 	return checkRun{req: req, warn: *warn, crit: *crit}, nil
+}
+
+// parseCheckSSH builds the run of an SSH check.
+func parseCheckSSH(host string, port int, timeout time.Duration, first, allowLocal, graded bool, hostKeys, disallowed string) (checkRun, error) {
+	run := checkRun{req: probe.Request{Host: host, Port: port, Protocol: probe.SSH, Timeout: timeout, Retries: 1, FirstOnly: first, AllowLocal: allowLocal}, graded: graded}
+	if hostKeys != "" {
+		b, err := os.ReadFile(hostKeys) // #nosec G304 -- path from the operator's command line
+		if err != nil {
+			return checkRun{}, err
+		}
+		if run.sshPin, err = core.ParseSSHPin(string(b)); err != nil {
+			return checkRun{}, err
+		}
+		if len(run.sshPin) == 0 {
+			return checkRun{}, fmt.Errorf("%s holds no host key", hostKeys)
+		}
+	}
+	run.sshDisallowed = check.ParseSSHList(disallowed)
+	if msg := check.SSHListError(run.sshDisallowed); msg != "" {
+		return checkRun{}, errors.New(msg)
+	}
+	return run, nil
 }
 
 // splitEndpoint parses HOST or HOST:PORT, defaulting the port.

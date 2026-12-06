@@ -21,7 +21,7 @@
   <div class="card tile"><span class="st crit">Critical</span><span class="n">{{.Count.Critical}}</span><span class="l">{{if .Count.Critical}}expired, untrusted or due within {{.R.CritDays}} days{{else}}nothing critical{{end}}</span></div>
   <div class="card tile"><span class="st warn">Warning</span><span class="n">{{.Count.Warning}}</span><span class="l">{{if .Count.Warning}}expiring within {{.R.WarnDays}} days or degraded{{else}}nothing to look at{{end}}</span></div>
   <div class="card tile"><span class="st ok">OK</span><span class="n">{{.Count.OK}}</span><span class="l">{{if .Count.OK}}nothing due within {{.R.WarnDays}} days{{else}}none without a finding{{end}}</span></div>
-  <div class="card tile"><span class="st info">Endpoints</span><span class="n">{{len .R.Endpoints}}</span><span class="l">answered with TLS</span></div>
+  <div class="card tile"><span class="st info">Endpoints</span><span class="n">{{.All}}</span><span class="l">answered with TLS{{if .R.SSHEndpoints}} or SSH, {{len .R.SSHEndpoints}} of them SSH{{end}}</span></div>
   <div class="card tile"><span class="st off">Connects</span><span class="n">{{.R.Probed}}</span><span class="l">{{if .R.Refused}}{{.R.Refused}} {{plural .R.Refused "address" "addresses"}} refused without one{{else}}every address tried{{end}}</span></div>
 </div>
 {{- if .Rows}}
@@ -35,7 +35,7 @@
         <td data-label="Status" class="m-lead"><span class="st sm {{.Class}}">{{.Label}}</span></td>
         <td data-label="Endpoint" class="mono m-lead">{{.Target}}{{if ne .Protocol "tls"}} <span class="tag">{{.Protocol}}</span>{{end}}</td>
         <td data-label="Name" class="mono small wrap-any">{{if .ServerName}}{{.ServerName}}{{else}}<span class="muted">—</span>{{end}}</td>
-        <td data-label="Subject" class="strong wrap-any">{{if .Subject}}{{.Subject}}{{else}}—{{end}}{{if .SelfSigned}} <span class="pill off ml">self-signed</span>{{end}}{{if .SANs}}<div class="mono xs muted wrap-any">{{join .SANs ", "}}</div>{{end}}</td>
+        <td data-label="Subject" class="strong wrap-any">{{if .Software}}<span class="mono small">{{.Software}}</span>{{else if .Subject}}{{.Subject}}{{else}}—{{end}}{{if .SelfSigned}} <span class="pill off ml">self-signed</span>{{end}}{{if .SANs}}<div class="mono xs muted wrap-any">{{join .SANs ", "}}</div>{{end}}</td>
         <td data-label="Issuer" class="hide-1140">{{if .Issuer}}{{.Issuer}}{{else}}—{{end}}</td>
         <td data-label="Days" class="num mono days{{if .DaysClass}} {{.DaysClass}}-t{{end}}">{{if .Expires}}{{.Expires}}{{else if .DaysLeft}}{{.DaysLeft}}{{else}}—{{end}}{{if .NotAfter}}<div class="xs muted">{{date .NotAfter}}</div>{{end}}</td>
         <td data-label="TLS" class="mono small hide-890">{{if .TLS}}{{.TLS}}{{else}}—{{end}}</td>
@@ -58,7 +58,7 @@
 </section>
 {{- end}}
 {{- else}}
-<section class="card"><div class="empty"><span class="h3">No TLS endpoints found</span><span>Nothing in {{join .R.Ranges ", "}} answered with TLS on ports {{.Ports}}.</span></div></section>
+<section class="card"><div class="empty"><span class="h3">No endpoints found</span><span>Nothing in {{join .R.Ranges ", "}} answered with TLS or SSH on ports {{.Ports}}.</span></div></section>
 {{- end}}
 <p class="small muted">A one-off scan by <span class="mono">tlswatch scan</span>. To keep watching these endpoints, with alerts before anything expires, run <span class="mono">tlswatch serve</span> and add them under Targets › Discover. <a href="https://tlswatch.nl/">tlswatch.nl</a></p>
 </main>

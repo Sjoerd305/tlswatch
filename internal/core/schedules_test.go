@@ -177,11 +177,21 @@ func TestScheduledDiscovery(t *testing.T) {
 	if _, err := e.svc.Acknowledge(e.ctx, open[0].ID, "op", time.Time{}, "printer, fine"); err != nil {
 		t.Fatal(err)
 	}
-	run(hit("10.0.0.1", 443, leaf), hit("10.0.0.2", 443, other), hit("10.0.0.3", 587, other))
+	sshHit := probe.ScanHit{IP: "10.0.0.4", Port: 22, Protocol: probe.SSH, Software: "SSH-2.0-OpenSSH_9.9"}
+	run(hit("10.0.0.1", 443, leaf), hit("10.0.0.2", 443, other), hit("10.0.0.3", 587, other), sshHit)
 	open, _ = e.svc.Findings(e.ctx, FindingFilter{ScheduleID: id})
-	if len(open) != 1 || open[0].HostPort() != "10.0.0.3:587" {
+	if len(open) != 2 || open[0].HostPort() != "10.0.0.3:587" || open[1].HostPort() != "10.0.0.4:22" || open[1].Details != "SSH server · SSH-2.0-OpenSSH_9.9" {
 		t.Fatalf("after acknowledging: %+v", open)
 	}
+	// An SSH target on the endpoint covers it.
+	if _, _, err := e.svc.AddTargets(e.ctx, []Target{{Name: "bastion", Host: "10.0.0.4", Port: 22, Protocol: probe.SSH, Trust: probe.TrustSystem, AllChannels: true, AllAddresses: true, Enabled: true}}, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ = e.svc.Findings(e.ctx, FindingFilter{ScheduleID: id}); len(open) != 1 {
+		t.Fatalf("after adding the SSH target: %+v", open)
+	}
+	e.flush()
+	e.take("mail") // the recovery notice
 	e.flush()
 	e.take("mail") // the new endpoint's alert
 

@@ -607,6 +607,19 @@ input[type="file"].input{padding:5px 8px;height:auto}
 .fgrid.trust:has(input[value="bundle"]:checked)>.bundle-field{display:flex}
 .form>.pin-field{display:none}
 .form:has(input[name="trust_mode"][value="self-signed"]:checked)>.pin-field{display:flex}
+/* An SSH target has no certificate: its form shows the host key fields in place of trust and thresholds. */
+.form .ssh-only,.form:has(select[name="protocol"] option[value="ssh"]:checked) .tls-only,.form:has(select[name="protocol"] option[value="ssh"]:checked)>.pin-field{display:none}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .ssh-only{display:revert}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .field.ssh-only{display:flex}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .fgrid.ssh-only{display:grid}
+.form:has(select[name="protocol"] option[value="ssh"]:checked) .ssh-list.ssh-only{display:flex}
+.ssh-list>.own-list{display:none}
+.ssh-list:has(option[value="own"]:checked)>.own-list{display:flex}
+.ssh-list,.ssh-list>.own-list{flex-direction:column;gap:12px}
+.ssh-list{display:flex}
+.ssh-families fieldset{border:0;margin:0;padding:0;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ssh-families legend{padding:0;margin-bottom:6px}
+.ssh-families .check+.help{margin:0 0 6px 24px;overflow-wrap:anywhere}
 
 /* ---------- Sign in ---------- */
 .login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 16px;flex-grow:1}

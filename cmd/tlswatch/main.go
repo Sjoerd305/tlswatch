@@ -1,5 +1,6 @@
 // Command tlswatch monitors the TLS certificates served on a list of
-// endpoints and alerts before they expire or when they change.
+// endpoints and alerts before they expire or when they change, and the
+// host keys and algorithms of SSH servers.
 package main
 
 import (
@@ -68,7 +69,7 @@ func init() {
 // version changing, so the browser must not cache them for good.
 func devAssets() bool { return version == "dev" || strings.HasSuffix(version, "-dirty") }
 
-const usage = `tlswatch monitors the TLS certificates served on your endpoints.
+const usage = `tlswatch monitors the TLS certificates served on your endpoints, and SSH host keys.
 
 Usage:
   tlswatch serve                       run the web UI, scheduler and alerting
@@ -79,7 +80,7 @@ Usage:
   tlswatch rotate-key                  re-encrypt stored credentials under a new secret key
                                        (stop the server first)
   tlswatch check HOST[:PORT] [flags]   probe one endpoint, print JSON, exit 0/1/2 by severity
-  tlswatch scan RANGE... [flags]       scan ranges for TLS endpoints, check each, write an
+  tlswatch scan RANGE... [flags]       scan ranges for TLS and SSH endpoints, check each, write an
                                        HTML, CSV and JSON report, exit 0/1/2 by severity
   tlswatch node [flags]                run as a probe node inside another network
                                        (tlswatch node -h for enrol, uninstall and flags)

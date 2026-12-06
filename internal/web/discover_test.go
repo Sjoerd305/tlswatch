@@ -35,6 +35,8 @@ func TestDiscoverFlow(t *testing.T) {
 		return probe.ScanResult{Probed: len(req.Addresses) * len(req.Ports), Hits: []probe.ScanHit{
 			{IP: "10.0.0.1", Port: 443, Protocol: probe.TLS, TLSVersion: "TLS 1.3", Chain: []*x509.Certificate{cert}},
 			{IP: "10.0.0.2", Port: 587, Protocol: probe.SMTP, TLSVersion: "TLS 1.2", Chain: []*x509.Certificate{cert}},
+			{IP: "10.0.0.1", Port: 22, Protocol: probe.SSH, Software: "SSH-2.0-OpenSSH_9.9"},
+			{IP: "10.0.0.2", Port: 2222, Protocol: probe.SSH, Software: "SSH-2.0-dropbear_2022.83"},
 		}}, nil
 	}
 	hs.srv.LookupHost = func(_ context.Context, name string) ([]string, error) {
@@ -48,7 +50,7 @@ func TestDiscoverFlow(t *testing.T) {
 		!strings.Contains(html.UnescapeString(rec.Body.String()), "is not a private range") {
 		t.Fatalf("public range: %d", rec.Code)
 	}
-	rec := hs.do(authz.Operator, "POST", "/targets/discover", url.Values{"ranges": {"10.0.0.0/30"}, "ports": {"443, 587"}, "rate": {"100"}}, true)
+	rec := hs.do(authz.Operator, "POST", "/targets/discover", url.Values{"ranges": {"10.0.0.0/30"}, "ports": {"443, 587, 22, 2222"}, "rate": {"100"}}, true)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/scans/1" {
 		t.Fatalf("start: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
@@ -61,18 +63,24 @@ func TestDiscoverFlow(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	page := hs.do(authz.Operator, "GET", "/scans/1", nil, false).Body.String()
-	if !strings.Contains(page, "10.0.0.1:443") || !strings.Contains(page, `<span class="tag">smtp</span>`) || !strings.Contains(page, "2 without a target") {
+	if !strings.Contains(page, "10.0.0.1:443") || !strings.Contains(page, `<span class="tag">smtp</span>`) || !strings.Contains(page, "4 without a target") {
 		t.Fatal("scan page does not list the endpoints")
+	}
+	if !strings.Contains(page, `10.0.0.2:2222 <span class="tag">ssh</span>`) || !strings.Contains(page, "SSH-2.0-dropbear_2022.83") || strings.Contains(page, "expired") {
+		t.Fatal("scan page does not show the SSH servers as such")
+	}
+	if !strings.Contains(page, "2 TLS endpoints and 2 SSH servers") {
+		t.Error("the scan summary does not count the SSH servers apart")
 	}
 	list := hs.do(authz.Operator, "GET", "/targets/discover", nil, false).Body.String()
 	if !strings.Contains(list, `href="/scans/1"`) || !strings.Contains(list, "10.0.0.0/30") {
 		t.Fatal("recent scans do not list the scan")
 	}
-	add := hs.do(authz.Operator, "POST", "/scans/1/add", url.Values{"id": {"1", "2"}}, true).Body.String()
-	if !strings.Contains(add, "10.0.0.1:443 sni=intranet.example.nl intranet.example.nl\n10.0.0.2:587 protocol=smtp</textarea>") {
+	add := hs.do(authz.Operator, "POST", "/scans/1/add", url.Values{"id": {"1", "2", "3", "4"}}, true).Body.String()
+	if !strings.Contains(add, ">10.0.0.1:22 protocol=ssh\n10.0.0.1:443 sni=intranet.example.nl intranet.example.nl\n10.0.0.2:587 protocol=smtp\n10.0.0.2:2222 protocol=ssh</textarea>") {
 		t.Fatalf("Add many is not pre-filled:\n%s", add[strings.Index(add, `name="hosts"`):][:400])
 	}
-	if a, _ := hs.srv.Core.AuditLog(ctx, "scan.start", 5); len(a) != 1 || !strings.Contains(a[0].Details, "ranges=10.0.0.0/30 ports=443,587 rate=100 from=this server") {
+	if a, _ := hs.srv.Core.AuditLog(ctx, "scan.start", 5); len(a) != 1 || !strings.Contains(a[0].Details, "ranges=10.0.0.0/30 ports=443,587,22,2222 rate=100 from=this server") {
 		t.Fatalf("audit: %+v", a)
 	}
 }
