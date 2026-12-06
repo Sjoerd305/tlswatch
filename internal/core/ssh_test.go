@@ -86,6 +86,12 @@ func TestSSHHostKeyLifecycle(t *testing.T) {
 	if len(tg.SSHKeys) != 2 || !slices.Equal(tg.SSHAlgorithms.Ciphers, sshModern.Ciphers) || len(e.open(tg.ID)) != 0 {
 		t.Fatalf("first check: keys %+v algorithms %+v open %v", tg.SSHKeys, tg.SSHAlgorithms, e.open(tg.ID))
 	}
+	// sshModern offers ChaCha20 and EtM without strict key exchange, and no
+	// post-quantum key exchange.
+	if tg.Grade != check.GradeC || tg.GradeRules != check.SSHGradeRules || tg.PQ != check.PQNo || len(tg.ConfigTest) != 1 ||
+		!slices.ContainsFunc(tg.GradeReasons, func(r string) bool { return strings.HasPrefix(r, "open to Terrapin") }) {
+		t.Fatalf("first check: grade %s rules %d pq %q reasons %v", tg.Grade, tg.GradeRules, tg.PQ, tg.GradeReasons)
+	}
 	var stored string
 	if err := e.svc.DB.R.QueryRow("SELECT ssh FROM observations WHERE target_id = ? AND address = '192.0.2.9'", tg.ID).Scan(&stored); err != nil {
 		t.Fatal(err)
@@ -131,13 +137,26 @@ func TestSSHHostKeyLifecycle(t *testing.T) {
 		t.Fatalf("no verdict: keys %+v open %v", tg.SSHKeys, e.open(tg.ID))
 	}
 
+	// Strict key exchange closes Terrapin: the grade rises, recorded as an
+	// event without an alert.
+	strict := sshServed("192.0.2.9", sshModern, sshEdB, sshRSA)
+	strict.StrictKex = true
+	tg = e.applySSH(tg.ID, sshResult(strict))
+	var ev string
+	if err := e.svc.DB.R.QueryRow("SELECT details FROM findings WHERE target_id = ? AND kind = 'grade_changed'", tg.ID).Scan(&ev); err != nil || ev != "grade C → A" {
+		t.Fatalf("grade event %q: %v", ev, err)
+	}
+	if tg.Grade != check.GradeA || len(e.open(tg.ID)) != 0 {
+		t.Fatalf("strict: grade %s open %v", tg.Grade, e.open(tg.ID))
+	}
+
 	// A new endpoint starts a new baseline.
 	tg.Host = "other.example.nl"
 	if _, err := e.svc.SaveTarget(e.ctx, tg, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	tg, _ = e.svc.Target(e.ctx, tg.ID)
-	if len(tg.SSHPinned) != 0 || len(tg.SSHKeys) != 0 || len(tg.SSHAlgorithms.Ciphers) != 0 || tg.PinSource != "" {
+	if len(tg.SSHPinned) != 0 || len(tg.SSHKeys) != 0 || len(tg.SSHAlgorithms.Ciphers) != 0 || tg.PinSource != "" || tg.Grade != "" {
 		t.Fatalf("new endpoint kept the old state: %+v", tg)
 	}
 }

@@ -109,7 +109,7 @@ type SSHTarget struct {
 
 // SSHOutcome is everything the caller needs to persist for an SSH target.
 // Of the embedded outcome it sets the findings, the streaks, the address
-// statuses, Answered, Error and Waiting.
+// statuses, Answered, Error, Waiting, the grade and its event.
 type SSHOutcome struct {
 	Outcome
 	// KeysKnown reports that an address gave a verdict on every host key
@@ -149,7 +149,7 @@ func sshKeys(a probe.SSHAddress) []SSHKey {
 }
 
 // EvaluateSSH applies the checks of an SSH target to one probe result. Of
-// prev it reads the streaks and the open findings. The caller resolves
+// prev it reads the streaks, the open findings and the stored grade. The caller resolves
 // every open finding the outcome neither opens nor keeps.
 func EvaluateSSH(t SSHTarget, prev Previous, r probe.SSHResult, now time.Time) SSHOutcome {
 	e := &evaluation{prev: prev, now: now, debounce: max(t.Debounce, 1)}
@@ -197,6 +197,7 @@ func EvaluateSSH(t SSHTarget, prev Previous, r probe.SSHResult, now time.Time) S
 	out.Algorithms, out.Disallowed = sshAlgorithms(e, t, ok, warn)
 	sshUnread(e, ok, warn)
 	sshHostKeys(e, t, ok, &out, warn)
+	e.sshGrade(ok)
 	for _, a := range ok {
 		status := "ok"
 		if warn[a.IP] {

@@ -903,7 +903,8 @@ func TestScanOnNode(t *testing.T) {
 			ip = "10.9.9.9"
 		}
 		return probe.ScanResult{Probed: len(req.Addresses) * len(req.Ports), Refused: 1,
-			Hits: []probe.ScanHit{{IP: ip, Port: 443, Protocol: probe.TLS, TLSVersion: "TLS 1.3", Chain: []*x509.Certificate{cert}}}}, nil
+			Hits: []probe.ScanHit{{IP: ip, Port: 443, Protocol: probe.TLS, TLSVersion: "TLS 1.3", Chain: []*x509.Certificate{cert}},
+				{IP: ip, Port: 8443, Protocol: probe.SSH, Software: "SSH-2.0-OpenSSH_9.9"}}}, nil
 	}
 	n := e.enrolled(t, c)
 	if !n.CanScan() {
@@ -919,7 +920,8 @@ func TestScanOnNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Probed != 4 || res.Refused != 1 || len(res.Hits) != 1 || res.Hits[0].IP != "10.0.3.5" || probe.Fingerprint(res.Hits[0].Chain[0]) != probe.Fingerprint(cert) {
+	if res.Probed != 4 || res.Refused != 1 || len(res.Hits) != 2 || res.Hits[0].IP != "10.0.3.5" || probe.Fingerprint(res.Hits[0].Chain[0]) != probe.Fingerprint(cert) ||
+		res.Hits[1].Protocol != probe.SSH || res.Hits[1].Software != "SSH-2.0-OpenSSH_9.9" || res.Hits[1].Port != 8443 {
 		t.Fatalf("result: %+v", res)
 	}
 	if got := seen.Load().(probe.ScanRequest); got.Allow == nil || len(got.Addresses) != 2 || got.Rate != 50 {
@@ -932,6 +934,35 @@ func TestScanOnNode(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A scan hit decodes by its kind: an SSH hit needs an identification line
+// and no chain, a TLS hit a chain, and the protocol of a TLS hit follows
+// from its port.
+func TestScanHitDecode(t *testing.T) {
+	cert := selfSigned(t, "app.internal.example")
+	j := ScanJob{Addresses: []string{"10.0.3.5"}, Ports: []int{22, 587, 2222}}
+	ok := ScanResult{Hits: []ScanHit{
+		{IP: "10.0.3.5", Port: 2222, Protocol: probe.SSH, Software: "SSH-2.0-dropbear\x00"},
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.TLS, Chain: [][]byte{cert.Raw}},
+		{IP: "10.0.3.5", Port: 587, Protocol: probe.TLS, Chain: [][]byte{cert.Raw}},
+	}}
+	res, err := ok.Decode(j)
+	if err != nil || len(res.Hits) != 3 {
+		t.Fatalf("%+v: %v", res, err)
+	}
+	if res.Hits[0].Protocol != probe.SSH || !strings.HasPrefix(res.Hits[0].Software, "SSH-2.0-dropbear") || res.Hits[1].Protocol != probe.TLS || res.Hits[2].Protocol != probe.SMTP {
+		t.Fatalf("protocols: %+v", res.Hits)
+	}
+	for _, bad := range []ScanHit{
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.SSH, Software: "220 ftp"},
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.SSH, Software: "SSH-2.0-x", Chain: [][]byte{cert.Raw}},
+		{IP: "10.0.3.5", Port: 22, Protocol: probe.TLS},
+	} {
+		if _, err := (ScanResult{Hits: []ScanHit{bad}}).Decode(j); err == nil {
+			t.Errorf("%+v was taken", bad)
+		}
 	}
 }
 

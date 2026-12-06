@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestScan(t *testing.T) {
@@ -100,5 +102,46 @@ func TestScanProgress(t *testing.T) {
 	// before the second connect, and the rest at the end.
 	if !early || calls < 2 || got.Probed != 2 || len(got.Hits) == 0 || res.Probed != 0 || len(res.Hits) != 0 {
 		t.Fatalf("%d reports, %+v; returned %+v", calls, got, res)
+	}
+}
+
+// An SSH server is found on any port: on 22 by the port, elsewhere by the
+// greeting it sends in answer to a TLS handshake.
+func TestScanFindsSSH(t *testing.T) {
+	if ScanProtocol(22) != SSH || ScanProtocol(587) != SMTP || ScanProtocol(2222) != TLS {
+		t.Fatal("scan protocols")
+	}
+	s := startSSH(t, ssh.Config{}, sshSigner(t, "ed25519"))
+	// Something that greets but is neither TLS nor SSH.
+	ftp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ftp.Close()
+	go func() {
+		for {
+			c, err := ftp.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("220 ftp.example ready\r\n"))
+			_ = c.Close()
+		}
+	}()
+	other := ftp.Addr().(*net.TCPAddr).Port
+	req := ScanRequest{Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Ports: []int{s.port, other}, Rate: 200, Timeout: 2 * time.Second, AllowLocal: true}
+	res, err := Scan(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Probed != 3 {
+		t.Fatalf("result: %+v", res)
+	}
+	h := res.Hits[0]
+	if h.Port != s.port || h.Protocol != SSH || h.Software != "SSH-2.0-tlswatchtest_1.0" || len(h.Chain) != 0 {
+		t.Fatalf("hit: %+v", h)
+	}
+	if n := s.auths.Load(); n != 0 {
+		t.Fatalf("the scan tried %d logins", n)
 	}
 }

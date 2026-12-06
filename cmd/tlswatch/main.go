@@ -79,7 +79,7 @@ Usage:
   tlswatch rotate-key                  re-encrypt stored credentials under a new secret key
                                        (stop the server first)
   tlswatch check HOST[:PORT] [flags]   probe one endpoint, print JSON, exit 0/1/2 by severity
-  tlswatch scan RANGE... [flags]       scan ranges for TLS endpoints, check each, write an
+  tlswatch scan RANGE... [flags]       scan ranges for TLS and SSH endpoints, check each, write an
                                        HTML, CSV and JSON report, exit 0/1/2 by severity
   tlswatch node [flags]                run as a probe node inside another network
                                        (tlswatch node -h for enrol, uninstall and flags)

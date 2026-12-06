@@ -20,11 +20,19 @@
         <tr{{if .TargetID}} class="muted"{{end}}>
           <td class="chk m-lead" data-label="">{{if not .TargetID}}<label class="rowcheck"><input type="checkbox" name="id" value="{{.ID}}" aria-label="Select {{.Address}}:{{.Port}}"></label>{{end}}</td>
           <td data-label="Address" class="mono m-lead">{{.HostPort}}{{if ne (print .Protocol) "tls"}} <span class="tag">{{.Protocol}}</span>{{end}}</td>
+          {{- if eq (print .Protocol) "ssh"}}
+          <td data-label="Software" class="mono small wrap-any">{{if .Software}}{{.Software}}{{else}}—{{end}}</td>
+          <td data-label="SANs" class="hide-1140 muted">—</td>
+          <td data-label="Issuer" class="muted">—</td>
+          <td data-label="Expires" class="muted">—</td>
+          <td data-label="TLS" class="hide-890 muted">—</td>
+          {{- else}}
           <td data-label="Subject" class="strong wrap-any">{{if .SubjectCN}}{{.SubjectCN}}{{else}}—{{end}}{{if .SelfSigned}} <span class="pill off ml">self-signed</span>{{end}}</td>
           <td data-label="SANs" class="mono small hide-1140 wrap-any">{{if .SANs}}{{join .SANs ", "}}{{else}}—{{end}}</td>
           <td data-label="Issuer">{{.Issuer}}</td>
           <td data-label="Expires" class="mono">{{$dl := days $p.Now .NotAfter}}{{if lt $dl 0}}<span class="crit-t">expired</span>{{else}}{{date $p.Loc .NotAfter}}{{end}}</td>
           <td data-label="TLS" class="mono small hide-890">{{.TLSVersion}}</td>
+          {{- end}}
           <td data-label="Target">{{if .TargetID}}<a href="/targets/{{.TargetID}}">{{.TargetName}}</a>{{else}}<span class="muted">—</span>{{end}}</td>
         </tr>
       {{- end}}
@@ -36,6 +44,6 @@
   {{- end}}
 </form>
 {{- else if ne $sc.State "running"}}
-<section class="card"><div class="empty"><span class="h3">No TLS endpoints found</span><span>Nothing in these ranges answered with TLS on these ports{{if $sc.NodeName}} from node {{$sc.NodeName}}{{end}}.</span></div></section>
+<section class="card"><div class="empty"><span class="h3">No endpoints found</span><span>Nothing in these ranges answered with TLS or SSH on these ports{{if $sc.NodeName}} from node {{$sc.NodeName}}{{end}}.</span></div></section>
 {{- end}}
 {{end}}

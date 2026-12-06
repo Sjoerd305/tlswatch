@@ -555,6 +555,11 @@ func (s *Service) ReconcileScan(ctx context.Context, scanID int64) error {
 func describeEndpoint(r ScanResult, scan Scan, loc *time.Location) string {
 	var parts []string
 	switch {
+	case r.Protocol == probe.SSH:
+		parts = append(parts, "SSH server")
+		if r.Software != "" {
+			parts = append(parts, r.Software)
+		}
 	case r.SubjectCN != "":
 		parts = append(parts, r.SubjectCN)
 	case len(r.SANs) > 0:

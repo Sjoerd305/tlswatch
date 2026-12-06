@@ -51,6 +51,26 @@ type scanReport struct {
 	Refused    int           `json:"refused"`
 	Status     string        `json:"status"` // the worst of the endpoints: ok, warning or critical
 	Endpoints  []checkResult `json:"endpoints"`
+	// SSHEndpoints are the SSH servers found, each as check -protocol ssh
+	// reports one; Endpoints keeps the TLS ones, so its shape is one.
+	SSHEndpoints []sshCheckResult `json:"ssh_endpoints"`
+}
+
+// all lists every endpoint for the summary, the CSV and the HTML, the SSH
+// ones in the shape of the TLS ones with what they share.
+func (rep scanReport) all() []checkResult {
+	out := slices.Clone(rep.Endpoints)
+	for _, e := range rep.SSHEndpoints {
+		c := checkResult{Target: e.Target, Protocol: e.Protocol, Status: e.Status, Grade: e.Grade, Findings: e.Findings, DNSError: e.DNSError}
+		for _, a := range e.Addresses {
+			c.Addresses = append(c.Addresses, checkAddress{Address: a.Address, OK: a.OK, Grade: a.Grade, GradeReasons: a.GradeReasons, Error: a.Error, DurationMS: a.DurationMS})
+			if c.Software == "" {
+				c.Software = a.Software
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // scanRun is one parsed scan command line.
@@ -70,8 +90,8 @@ type scanRun struct {
 	workers    int
 }
 
-// scanCmd scans address ranges for TLS endpoints, checks every endpoint it
-// finds as tlswatch check does, prints a summary and writes the report as
+// scanCmd scans address ranges for TLS endpoints and SSH servers, checks
+// every endpoint it finds as tlswatch check does, prints a summary and writes the report as
 // HTML (in the style of the UI), CSV and JSON. The exit code is the worst
 // severity found: 0 ok, 1 warning, 2 critical (2 also for usage errors).
 func scanCmd(args []string, stdout, stderr io.Writer) int {
@@ -108,7 +128,7 @@ func parseScan(args []string, stderr io.Writer) (scanRun, error) {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: tlswatch scan RANGE... [flags]\n\nScans CIDRs or addresses (at most 4,096 addresses) for TLS endpoints, checks each one\nas tlswatch check does, and writes an HTML, CSV and JSON report. Exit code: 0 ok,\n1 warning, 2 critical. Only scan networks you own or are allowed to scan.\n\n")
+		fmt.Fprint(stderr, "usage: tlswatch scan RANGE... [flags]\n\nScans CIDRs or addresses (at most 4,096 addresses) for TLS endpoints and SSH servers,\nchecks each one as tlswatch check does, and writes an HTML, CSV and JSON report. Exit code: 0 ok,\n1 warning, 2 critical. Only scan networks you own or are allowed to scan.\n\n")
 		fs.PrintDefaults()
 	}
 	ports := fs.String("ports", "", "ports to try, comma separated, at most 16 (default "+joinPorts(probe.DefaultScanPorts)+")")
@@ -190,7 +210,8 @@ type (
 // runScan scans, then checks every endpoint found, a few at a time.
 func runScan(ctx context.Context, run scanRun, stderr io.Writer, scan scanFunc, probeOne probeFunc, lookup lookupFunc) (scanReport, int, error) {
 	started := time.Now()
-	rep := scanReport{Version: version, Ports: run.ports, Rate: run.rate, WarnDays: run.warn, CritDays: run.crit, StartedAt: started.UTC().Format(time.RFC3339), Endpoints: []checkResult{}}
+	rep := scanReport{Version: version, Ports: run.ports, Rate: run.rate, WarnDays: run.warn, CritDays: run.crit, StartedAt: started.UTC().Format(time.RFC3339),
+		Endpoints: []checkResult{}, SSHEndpoints: []sshCheckResult{}}
 	for _, p := range run.prefixes {
 		rep.Ranges = append(rep.Ranges, p.String())
 	}
@@ -212,7 +233,7 @@ func runScan(ctx context.Context, run scanRun, stderr io.Writer, scan scanFunc, 
 		Progress: func(r probe.ScanResult) {
 			add(r)
 			mu.Lock()
-			fmt.Fprintf(stderr, "\r%d of %d connects, %d TLS %s", got.Probed, total, len(got.Hits), plural(len(got.Hits), "endpoint", "endpoints"))
+			fmt.Fprintf(stderr, "\r%d of %d connects, %d %s", got.Probed, total, len(got.Hits), plural(len(got.Hits), "endpoint", "endpoints"))
 			mu.Unlock()
 		}})
 	add(res)
@@ -233,6 +254,7 @@ func runScan(ctx context.Context, run scanRun, stderr io.Writer, scan scanFunc, 
 		fmt.Fprintf(stderr, "Checking %d %s…\n", len(hits), plural(len(hits), "endpoint", "endpoints"))
 	}
 	results := make([]checkResult, len(hits))
+	sshResults := make([]sshCheckResult, len(hits))
 	codes := make([]int, len(hits))
 	var wg sync.WaitGroup
 	next := make(chan int)
@@ -241,6 +263,10 @@ func runScan(ctx context.Context, run scanRun, stderr io.Writer, scan scanFunc, 
 		go func() {
 			defer wg.Done()
 			for i := range next {
+				if hits[i].Protocol == probe.SSH {
+					sshResults[i], codes[i] = checkSSHHit(ctx, run, hits[i])
+					continue
+				}
 				results[i], codes[i] = checkHit(ctx, run, hits[i], probeOne, lookup)
 			}
 		}()
@@ -254,7 +280,13 @@ func runScan(ctx context.Context, run scanRun, stderr io.Writer, scan scanFunc, 
 	for _, c := range codes {
 		code = max(code, c)
 	}
-	rep.Endpoints = results
+	for i, h := range hits {
+		if h.Protocol == probe.SSH {
+			rep.SSHEndpoints = append(rep.SSHEndpoints, sshResults[i])
+		} else {
+			rep.Endpoints = append(rep.Endpoints, results[i])
+		}
+	}
 	rep.Status = map[int]string{0: "ok", 1: "warning", 2: "critical"}[code]
 	rep.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	return rep, code, nil
@@ -277,6 +309,16 @@ func checkHit(ctx context.Context, run scanRun, hit probe.ScanHit, probeOne prob
 	out := check.Evaluate(check.Target{Trust: req.Trust, ServerName: sni, Warn: &run.warn, Crit: &run.crit,
 		Manual: th, Managed: th, RenewalSet: true, Debounce: 1, SkipLegacy: !req.Legacy}, check.Previous{Open: map[check.Kind]bool{}}, r, now)
 	return checkReport(req, r, out, now)
+}
+
+// checkSSHHit checks an SSH server the scan found, as tlswatch check
+// -protocol ssh would with its defaults: no pin and the disallowed list a
+// new installation starts with.
+func checkSSHHit(ctx context.Context, run scanRun, hit probe.ScanHit) (sshCheckResult, int) {
+	req := probe.Request{Host: hit.IP, Port: hit.Port, Protocol: probe.SSH, Timeout: max(run.timeout, 5*time.Second), Retries: 1, FirstOnly: true, AllowLocal: run.allowLocal}
+	r := probeSSH(ctx, req)
+	out := check.EvaluateSSH(check.SSHTarget{Disallowed: check.DefaultSSHDisallowed, Debounce: 1}, check.Previous{Open: map[check.Kind]bool{}}, r, time.Now())
+	return sshCheckReport(req, r, out, run.configTest)
 }
 
 // nameAt returns the first DNS name (no wildcard) that resolves to ip.
@@ -307,13 +349,14 @@ func plural(n int, one, many string) string {
 
 // printScanSummary prints one line per endpoint, worst first.
 func printScanSummary(w io.Writer, rep scanReport, now time.Time) {
-	if len(rep.Endpoints) == 0 {
-		fmt.Fprintf(w, "No TLS endpoints found in %s on ports %s.\n", strings.Join(rep.Ranges, ", "), joinPorts(rep.Ports))
+	all := rep.all()
+	if len(all) == 0 {
+		fmt.Fprintf(w, "No endpoints found in %s on ports %s.\n", strings.Join(rep.Ranges, ", "), joinPorts(rep.Ports))
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "STATUS\tENDPOINT\tNAME\tGRADE\tEXPIRES\tSUBJECT\tFINDINGS")
-	for _, e := range byStatus(rep.Endpoints) {
+	for _, e := range byStatus(all) {
 		days := "—"
 		if e.DaysLeft != nil {
 			days = fmt.Sprintf("%d days", *e.DaysLeft)
@@ -325,11 +368,15 @@ func printScanSummary(w io.Writer, rep scanReport, now time.Time) {
 		for _, f := range e.Findings {
 			kinds = append(kinds, f.Kind)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Status, endpointOf(e), dash(e.ServerName), dash(e.Grade), days, dash(e.Subject), dash(strings.Join(kinds, ", ")))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Status, endpointOf(e), dash(e.ServerName), dash(e.Grade), days, dash(e.Subject+e.Software), dash(strings.Join(kinds, ", ")))
 	}
 	_ = tw.Flush()
-	c := countStatus(rep.Endpoints)
-	fmt.Fprintf(w, "\n%d TLS %s: %d critical, %d warning, %d ok.\n", len(rep.Endpoints), plural(len(rep.Endpoints), "endpoint", "endpoints"), c.Critical, c.Warning, c.OK)
+	c := countStatus(all)
+	kinds := fmt.Sprintf("%d TLS %s", len(rep.Endpoints), plural(len(rep.Endpoints), "endpoint", "endpoints"))
+	if len(rep.SSHEndpoints) > 0 {
+		kinds += fmt.Sprintf(" and %d SSH %s", len(rep.SSHEndpoints), plural(len(rep.SSHEndpoints), "server", "servers"))
+	}
+	fmt.Fprintf(w, "\n%s: %d critical, %d warning, %d ok.\n", kinds, c.Critical, c.Warning, c.OK)
 }
 
 func dash(s string) string {
@@ -410,8 +457,8 @@ func writeScanReport(rep scanReport, base string, formats []string) ([]string, e
 func scanCSV(rep scanReport) ([]byte, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"address", "port", "protocol", "server_name", "status", "grade", "days_left", "not_after", "subject", "issuer", "sans", "tls_version", "sha256", "findings"})
-	for _, e := range rep.Endpoints {
+	_ = w.Write([]string{"address", "port", "protocol", "server_name", "status", "grade", "days_left", "not_after", "subject", "issuer", "sans", "tls_version", "sha256", "findings", "software"})
+	for _, e := range rep.all() {
 		host, port, _ := net.SplitHostPort(e.Target)
 		days := ""
 		if e.DaysLeft != nil {
@@ -426,7 +473,7 @@ func scanCSV(rep scanReport) ([]byte, error) {
 			fs = append(fs, f.Severity+": "+f.Kind+": "+f.Details)
 		}
 		_ = w.Write([]string{host, port, e.Protocol, e.ServerName, e.Status, e.Grade, days, e.NotAfter, e.Subject, e.Issuer,
-			strings.Join(e.SANs, " "), tlsv, e.SHA256, strings.Join(fs, "; ")})
+			strings.Join(e.SANs, " "), tlsv, e.SHA256, strings.Join(fs, "; "), e.Software})
 	}
 	w.Flush()
 	return buf.Bytes(), w.Error()
@@ -478,7 +525,8 @@ func scanHTMLReport(rep scanReport, now time.Time) ([]byte, error) {
 		return nil, err
 	}
 	var rows []reportRow
-	for _, e := range byStatus(rep.Endpoints) {
+	all := rep.all()
+	for _, e := range byStatus(all) {
 		r := reportRow{checkResult: e, Class: map[string]string{"critical": "crit", "warning": "warn"}[e.Status], GradeClass: check.GradeClass(e.Grade)}
 		if r.Class == "" {
 			r.Class = "ok"
@@ -526,7 +574,7 @@ func scanHTMLReport(rep scanReport, now time.Time) ([]byte, error) {
 	}
 	started, _ := time.Parse(time.RFC3339, rep.StartedAt)
 	var buf bytes.Buffer
-	err = t.Execute(&buf, map[string]any{"R": rep, "Rows": rows, "Count": countStatus(rep.Endpoints), "CSS": css,
+	err = t.Execute(&buf, map[string]any{"R": rep, "Rows": rows, "Count": countStatus(all), "All": len(all), "CSS": css,
 		"Started": started.Local().Format("2 Jan 2006 15:04"), "Ports": joinPorts(rep.Ports), "Now": now})
 	return buf.Bytes(), err
 }

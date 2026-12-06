@@ -184,7 +184,7 @@ type SSHObservation struct {
 // EvaluateSSH runs the checks of an SSH target against a probe result
 // without storing anything; ApplySSH and "Test without saving" share it.
 func (s *Service) EvaluateSSH(ctx context.Context, t Target, r probe.SSHResult, st config.Settings) (check.SSHOutcome, error) {
-	prev := check.Previous{FailStreak: t.FailStreak, OkStreak: t.OkStreak, DNSFail: t.DNSFail, DNSOk: t.DNSOk, Open: map[check.Kind]bool{}}
+	prev := check.Previous{FailStreak: t.FailStreak, OkStreak: t.OkStreak, DNSFail: t.DNSFail, DNSOk: t.DNSOk, Open: map[check.Kind]bool{}, Grade: t.Grade}
 	if t.ID != 0 {
 		rows, err := s.DB.R.QueryContext(ctx, "SELECT kind FROM findings WHERE target_id = ? AND resolved_at = 0", t.ID)
 		if err != nil {
@@ -253,6 +253,14 @@ func (s *Service) ApplySSH(ctx context.Context, t Target, r probe.SSHResult) (Ch
 			return sum, err
 		}
 		set, args = append(set, "ssh_algorithms=?"), append(args, string(algs))
+	}
+	if out.GradeChecked {
+		ct, err := json.Marshal(out.AddressGrades)
+		if err != nil {
+			return sum, err
+		}
+		set = append(set, "grade=?", "grade_reasons=?", "grade_rules=?", "config_test=?", "pq=?")
+		args = append(args, out.Grade, strings.Join(out.GradeReasons, "\n"), out.GradeRules, string(ct), out.PQ)
 	}
 	if out.KeysKnown {
 		keys, err := json.Marshal(out.Keys)

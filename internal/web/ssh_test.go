@@ -126,7 +126,8 @@ func TestSSHTargetFormAndPage(t *testing.T) {
 	}
 	for _, want := range []string{"Host keys", "not the pinned keys", webEdB.Fingerprint, "pinned, not served", webEdA.Fingerprint, "3072 bits",
 		"Offered algorithms", "1 disallowed", `<span class="warn-t" title="disallowed">aes128-cbc</span>`, "SSH-2.0-OpenSSH_9.9",
-		"set by ", "host key changed", "disallowed algorithm", "Settings › Defaults"} {
+		"set by ", "host key changed", "disallowed algorithm", "Settings › Defaults",
+		`title="SSH configuration grade">C</span>`, "offers CBC ciphers (aes128-cbc)", "post-quantum key exchange: no"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the target page lacks %q", want)
 		}
@@ -137,7 +138,7 @@ func TestSSHTargetFormAndPage(t *testing.T) {
 		}
 	}
 	list := hs.do(authz.Viewer, "GET", "/targets", nil, false).Body.String()
-	if !strings.Contains(list, "2 host keys") || !strings.Contains(list, `<span class="tag">ssh</span>`) {
+	if !strings.Contains(list, "2 host keys") || !strings.Contains(list, `<span class="tag">ssh</span>`) || !strings.Contains(list, `data-chip-key="grade" data-chip-value="C"`) {
 		t.Errorf("the targets list does not show the SSH target's keys")
 	}
 
@@ -242,7 +243,7 @@ func TestSSHTestWithoutSaving(t *testing.T) {
 	}
 	// html/template writes a "+" in the base64 as &#43;.
 	fp := strings.ReplaceAll(ssh.FingerprintSHA256(signer.PublicKey()), "+", "&#43;")
-	for _, want := range []string{"ssh-ed25519 · " + fp, `<span class="warn-t" title="disallowed">aes128-cbc</span>`, "Disallowed algorithm", "not saved", "Key exchange"} {
+	for _, want := range []string{"ssh-ed25519 · " + fp, `<span class="warn-t" title="disallowed">aes128-cbc</span>`, "Disallowed algorithm", "not saved", "Key exchange", "<dt>Grade</dt>", "offers CBC ciphers (aes128-cbc)"} {
 		if !strings.Contains(out.HTML, want) {
 			t.Errorf("the test result lacks %q:\n%s", want, out.HTML)
 		}
@@ -294,7 +295,7 @@ func TestAPISSHTarget(t *testing.T) {
 		Ciphers: []string{"aes256-ctr", "aes128-cbc"}, MACs: []string{"hmac-sha2-256"}}, webEdB, webRSA))
 	tg = decodeJSON[sshAPITarget](t, hs.api(tok, "GET", path, ""))
 	if tg.Status != "warning" || len(tg.SSHKeys) != 2 || tg.SSHKeys[1].Bits != 3072 || strings.Join(tg.SSHOffending, ",") != "aes128-cbc" ||
-		strings.Join(tg.SSHAlgorithms.Ciphers, ",") != "aes256-ctr,aes128-cbc" || tg.Fingerprint != "" || tg.Grade != "" {
+		strings.Join(tg.SSHAlgorithms.Ciphers, ",") != "aes256-ctr,aes128-cbc" || tg.Fingerprint != "" || tg.Grade != "C" {
 		t.Fatalf("after a check: %+v", tg)
 	}
 	// null follows the setting and learns the keys again.
@@ -318,5 +319,75 @@ func TestAPISSHTarget(t *testing.T) {
 	rec = hs.api(tok, "POST", "/api/v2/targets", `{"host":"web.example.nl"}`)
 	if !strings.Contains(rec.Body.String(), `"ssh_host_keys":[],"ssh_pinned_host_keys":[],"ssh_algorithms":{"key_exchange":[],"host_key":[],"ciphers":[],"macs":[]},"ssh_disallowed":null,"ssh_disallowed_offered":[]`) {
 		t.Fatalf("a tls target: %s", rec.Body.String())
+	}
+}
+
+// Bulk edit offers the disallowed list when SSH targets are selected and
+// gives it only to them; they skip the certificate settings.
+func TestSSHBulkEdit(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	f := url.Values{"hosts": {"a.example.nl\nb.example.nl"}, "protocol": {"ssh"}, "trust_mode": {"system"}, "all_channels": {"1"}}
+	if rec := hs.do(authz.Operator, "POST", "/targets/bulk-add", f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("add: %d %s", rec.Code, rec.Body.String())
+	}
+	f = url.Values{"hosts": {"web.example.nl"}, "protocol": {"tls"}, "trust_mode": {"system"}, "all_channels": {"1"}}
+	if rec := hs.do(authz.Operator, "POST", "/targets/bulk-add", f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("add: %d", rec.Code)
+	}
+	id := func(host string) int64 {
+		var id int64
+		if err := hs.db.R.QueryRow("SELECT id FROM targets WHERE host = ?", host).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b, web := id("a.example.nl"), id("b.example.nl"), id("web.example.nl")
+	ids := []string{fmt.Sprint(a), fmt.Sprint(b), fmt.Sprint(web)}
+
+	only := hs.do(authz.Operator, "GET", fmt.Sprintf("/targets/bulk-edit?id=%d&id=%d", a, b), nil, false).Body.String()
+	if !strings.Contains(only, `value="ssh_disallowed"`) || strings.Contains(only, `value="trust"`) || strings.Contains(only, `value="thresholds"`) || strings.Contains(only, "Only the SSH targets") {
+		t.Fatal("an SSH-only selection shows certificate settings or lacks the disallowed list")
+	}
+	mixed := hs.do(authz.Operator, "GET", "/targets/bulk-edit?id="+strings.Join(ids, "&id="), nil, false).Body.String()
+	if !strings.Contains(mixed, `value="ssh_disallowed"`) || !strings.Contains(mixed, `value="trust"`) || !strings.Contains(mixed, "SSH targets skip the certificate settings") {
+		t.Fatal("a mixed selection lacks one kind of settings")
+	}
+	if tls := hs.do(authz.Operator, "GET", fmt.Sprintf("/targets/bulk-edit?id=%d", web), nil, false).Body.String(); strings.Contains(tls, `value="ssh_disallowed"`) {
+		t.Fatal("a TLS-only selection shows the disallowed list")
+	}
+
+	post := url.Values{"id": ids, "change": {"ssh_disallowed"}, "ssh_disallowed_mode": {"own"}, "ssh_disallowed": {"aes[1"}}
+	if rec := hs.do(authz.Operator, "POST", "/targets/bulk-edit", post, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is not an algorithm name") {
+		t.Fatalf("bad pattern: %d", rec.Code)
+	}
+	post.Set("ssh_disallowed", "hmac-sha1*\r\nssh-rsa")
+	post["change"] = []string{"ssh_disallowed", "expected_issuer"}
+	post.Set("expected_issuer", "Example CA")
+	if rec := hs.do(authz.Operator, "POST", "/targets/bulk-edit", post, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, i := range []int64{a, b} {
+		tg, _ := hs.srv.Core.Target(ctx, i)
+		if tg.SSHDisallowed == nil || strings.Join(*tg.SSHDisallowed, ",") != "hmac-sha1*,ssh-rsa" || tg.ExpectedIssuer != "" {
+			t.Fatalf("SSH target %d: list %v issuer %q", i, tg.SSHDisallowed, tg.ExpectedIssuer)
+		}
+	}
+	tg, _ := hs.srv.Core.Target(ctx, web)
+	if tg.SSHDisallowed != nil || tg.ExpectedIssuer != "Example CA" {
+		t.Fatalf("TLS target: list %v issuer %q", tg.SSHDisallowed, tg.ExpectedIssuer)
+	}
+	var detail string
+	if err := hs.db.R.QueryRow("SELECT details FROM audit WHERE object = ? ORDER BY id DESC LIMIT 1", fmt.Sprintf("target %d a.example.nl:22", a)).Scan(&detail); err != nil || !strings.Contains(detail, "changed=ssh_disallowed") || strings.Contains(detail, "expected_issuer") {
+		t.Fatalf("audit %q: %v", detail, err)
+	}
+
+	// Back to the setting.
+	post = url.Values{"id": ids[:2], "change": {"ssh_disallowed"}, "ssh_disallowed_mode": {"default"}}
+	if rec := hs.do(authz.Operator, "POST", "/targets/bulk-edit", post, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("default: %d", rec.Code)
+	}
+	if tg, _ := hs.srv.Core.Target(ctx, a); tg.SSHDisallowed != nil {
+		t.Fatalf("list kept: %v", tg.SSHDisallowed)
 	}
 }

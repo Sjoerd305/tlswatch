@@ -156,6 +156,10 @@ The first check pins the keys it reads. If you would rather not trust the first 
 
 The algorithms that are reported are those on the list under Settings › Defaults › SSH targets, which starts with what is broken (CBC ciphers, `arcfour`, `hmac-md5`, `ssh-dss`, the SHA-1 group 1 key exchange, `none`). Add names such as `ssh-rsa`, `hmac-sha1*` or `diffie-hellman-group14-sha1` for a stricter policy, or give one target its own list on its form, for the old switch that cannot do better. `*` stands for any characters.
 
+An SSH target also gets a grade, A to F, next to its offered algorithms and in the grade column of the targets list. It sorts servers by how well they are configured without alerting: a server that only offers SHA-1 next to better algorithms is a B with no finding. A C for Terrapin (CVE-2023-48795) goes away once the server offers strict key exchange, which OpenSSH 9.6 and later do. Your dashboards on `tlswatch_target_grade` and `tlswatch_targets_by_grade` now include SSH targets, so filter on the target if a panel should show TLS only.
+
+Discovery finds SSH servers too, but only on the ports you give it: add `22` to a scan's ports to sweep for SSH, and any other port where an SSH server answers is found as well. Port 22 is not scanned by default because every SSH server logs the connection, and a sweep of a range on port 22 looks like the start of a brute-force attempt to fail2ban and to intrusion detection; exempt the address you scan from, or scan from a node. A node finds SSH servers once it runs this version.
+
 A target probed from a node needs a node of this version or later; an older one is refused when the target is saved, and updates itself as nodes do.
 
 ## Certificate Transparency

@@ -108,6 +108,7 @@
   {{- range $o.Keys}}
   <dt>Key</dt><dd class="mono wrap-any">{{.Type}}{{if .Bits}} {{.Bits}}{{end}} · {{.Fingerprint}}</dd>
   {{- end}}
+  {{- if $o.GradeChecked}}<dt>Grade</dt><dd><span class="grade {{gradeClass $o.Grade}}">{{$o.Grade}}</span> <span class="muted">{{join $o.GradeReasons "; "}}</span></dd>{{end}}
   {{- if $o.Answered}}{{template "ssh-algorithms" (dict "A" $o.Algorithms "Bad" $o.Disallowed)}}{{end}}
 </dl>
 <div class="sect">

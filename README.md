@@ -85,6 +85,7 @@ Try an endpoint from the command line first, no server needed:
 tlswatch check portal.example.nl                 # exit code 0 ok, 1 warning, 2 critical
 tlswatch check mail.example.nl:587 -protocol smtp
 tlswatch check 10.0.0.5:443 -servername portal.example.nl -ca-file internal-ca.pem
+tlswatch check bastion.example.nl -protocol ssh -host-keys bastion.keys
 ```
 
 `check` prints JSON, including the old TLS versions and weak cipher suites each address still accepts and the grade that follows (`-no-config-test` skips that test).
@@ -133,7 +134,7 @@ tlswatch backup PATH                 write a consistent copy of the database
 tlswatch healthcheck                 exit 0 when the running server's /healthz is OK
 tlswatch rotate-key                  re-encrypt stored credentials under a new secret key
 tlswatch check HOST[:PORT] [flags]   probe one endpoint, print JSON, exit 0/1/2 by severity
-tlswatch scan RANGE... [flags]       scan ranges, check every TLS endpoint, write HTML, CSV and JSON
+tlswatch scan RANGE... [flags]       scan ranges, check every TLS and SSH endpoint, write HTML, CSV and JSON
 tlswatch node [flags]                run as a probe node inside another network (enrol, uninstall)
 tlswatch version                     print the version
 ```

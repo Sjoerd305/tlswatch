@@ -1,6 +1,6 @@
 {{define "content"}}{{$p := .}}{{$f := .Data}}{{$t := $f.T}}{{$e := $f.Errors}}{{$c := $f.Change}}{{$d := $p.Settings.Defaults}}{{$n := len $f.Targets}}
 <div class="crumbs"><a href="/targets">Targets</a><span>/</span><span>Edit {{$n}} {{plural $n "target" "targets"}}</span></div>
-<div class="page-head"><div><h1>Edit {{$n}} {{plural $n "target" "targets"}}</h1><span class="summary">Only the settings with Change ticked are written; everything else stays as it is on each target.</span></div></div>
+<div class="page-head"><div><h1>Edit {{$n}} {{plural $n "target" "targets"}}</h1><span class="summary">Only the settings with Change ticked are written; everything else stays as it is on each target.{{if and $f.HasSSH $f.HasTLS}} SSH targets skip the certificate settings.{{end}}</span></div></div>
 {{- if $e}}<div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>{{if $e.form}}{{$e.form}}{{else}}Nothing was changed yet. Check the highlighted fields.{{end}}</div></div>{{end}}
 <form class="card form" method="post" action="/targets/bulk-edit" novalidate>
   {{template "csrf" $p.CSRF}}
@@ -33,6 +33,7 @@
     </div>
   </div>
   {{- end}}
+  {{- if $f.HasTLS}}
   <div class="fgrid c2">
     <div class="field opt">{{template "change" (dict "C" $c "K" "trust" "L" "Verify against")}}
       <div class="bulk-value">
@@ -57,17 +58,38 @@
       </div>
     </div>
   </div>
+  {{- end}}
   <div class="fgrid c2">
+    {{- if $f.HasTLS}}
     <div class="field opt">{{template "change" (dict "C" $c "K" "expected_issuer" "L" "Expected issuer")}}
       <div class="bulk-value"><input id="issuer" name="expected_issuer" class="input" value="{{$t.ExpectedIssuer}}" placeholder="e.g. Sectigo; empty removes it" aria-label="Expected issuer"></div>
     </div>
+    {{- end}}
     <div class="field opt">{{template "change" (dict "C" $c "K" "addresses" "L" "Addresses")}}
       <div class="bulk-value"><select id="addr" name="addresses" class="input" aria-label="Addresses"><option value="all"{{if $t.AllAddresses}} selected{{end}}>All, max 8</option><option value="first"{{if not $t.AllAddresses}} selected{{end}}>First only</option></select></div>
     </div>
   </div>
 
-  <p class="form-sec">Thresholds and schedule</p>
+  {{- if $f.HasSSH}}
+  <p class="form-sec">SSH algorithms</p>
+  <div class="field opt">{{template "change" (dict "C" $c "K" "ssh_disallowed" "L" "Disallowed algorithms")}}
+    <div class="bulk-value">
+      <div class="fgrid c2 ssh-list">
+        <div class="field"><select id="sshmode" name="ssh_disallowed_mode" class="input" aria-label="Disallowed algorithms">
+          <option value="default"{{if not $f.SSHOwn}} selected{{end}}>Settings › Defaults ({{len $d.SSHDisallowed}})</option>
+          <option value="own"{{if $f.SSHOwn}} selected{{end}}>Each target's own list</option>
+        </select></div>
+        <div class="field own-list"><textarea id="sshlist" name="ssh_disallowed" class="input mono{{if $e.ssh_disallowed}} invalid{{end}}" rows="4" spellcheck="false" aria-label="Own list">{{$f.SSHList}}</textarea>
+          <span class="help">One per line; * stands for any characters. Empty allows everything.</span></div>
+      </div>
+      {{- if $f.HasTLS}}<span class="help">Only the SSH targets among the selected take it.</span>{{end}}{{template "err" $e.ssh_disallowed}}
+    </div>
+  </div>
+  {{- end}}
+
+  <p class="form-sec">{{if $f.HasTLS}}Thresholds and schedule{{else}}Schedule{{end}}</p>
   <div class="fgrid c2">
+    {{- if $f.HasTLS}}
     <div class="field opt">{{template "change" (dict "C" $c "K" "thresholds" "L" "Warning and critical, renewal point")}}
       <div class="bulk-value">
         <div class="fgrid c2">
@@ -80,6 +102,7 @@
         <span class="help">A threshold fires once both its days and its share of the lifetime left have passed. Empty follows Settings › Defaults: warning {{threshold $d.Manual.WarnDays $d.Manual.WarnPct}} and critical {{threshold $d.Manual.CritDays $d.Manual.CritPct}} for manual renewal, {{threshold $d.Managed.WarnDays $d.Managed.WarnPct}} and {{threshold $d.Managed.CritDays $d.Managed.CritPct}} for renewal managed; a percentage of 0 means days only. The renewal point (50 to 95 %) is for renewal-managed targets.</span>{{template "err" $e.warn_days}}{{template "err" $e.crit_days}}{{template "err" $e.warn_pct}}{{template "err" $e.crit_pct}}{{template "err" $e.renewal_pct}}
       </div>
     </div>
+    {{- end}}
     <div class="field opt">{{template "change" (dict "C" $c "K" "interval_s" "L" "Interval")}}
       <div class="bulk-value">
         <select id="interval" name="interval_s" class="input" aria-label="Interval">
@@ -102,9 +125,11 @@
         <span class="help">Empty follows Settings › Defaults.</span>{{template "err" $e.timeout_s}}{{template "err" $e.retries}}{{template "err" $e.debounce}}
       </div>
     </div>
+    {{- if $f.HasTLS}}
     <div class="field opt">{{template "change" (dict "C" $c "K" "legacy" "L" "Configuration test")}}
       <div class="bulk-value"><select id="legacy" name="legacy" class="input" aria-label="Configuration test"><option value="on"{{if not $t.SkipLegacy}} selected{{end}}>Test daily</option><option value="off"{{if $t.SkipLegacy}} selected{{end}}>Do not test</option></select></div>
     </div>
+    {{- end}}
   </div>
   <div class="field opt">{{template "change" (dict "C" $c "K" "reminders" "L" "Reminders")}}
     <div class="bulk-value">

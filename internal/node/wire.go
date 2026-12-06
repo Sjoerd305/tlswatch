@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/core"
@@ -292,37 +293,55 @@ type ScanResult struct {
 	Refused int       `json:"refused"`
 }
 
-// ScanHit is one endpoint that answered with TLS.
+// ScanHit is one endpoint that answered with TLS, or with SSH (protocol
+// ssh, its identification line in software and no chain). A server from
+// before SSH discovery ignores software and refuses a hit without a chain;
+// nodes follow the server's version, so a node never sends one to it.
 type ScanHit struct {
 	IP         string         `json:"ip"`
 	Port       int            `json:"port"`
 	Protocol   probe.Protocol `json:"protocol"`
 	TLSVersion string         `json:"tls_version"`
 	Chain      [][]byte       `json:"chain"`
+	Software   string         `json:"software,omitempty"`
 }
 
 // EncodeScan converts a scan result for the wire.
 func EncodeScan(r probe.ScanResult) *ScanResult {
 	out := &ScanResult{Probed: r.Probed, Refused: r.Refused, Hits: []ScanHit{}}
 	for _, h := range r.Hits {
-		out.Hits = append(out.Hits, ScanHit{IP: h.IP, Port: h.Port, Protocol: h.Protocol, TLSVersion: h.TLSVersion, Chain: der(h.Chain)})
+		out.Hits = append(out.Hits, ScanHit{IP: h.IP, Port: h.Port, Protocol: h.Protocol, TLSVersion: h.TLSVersion, Chain: der(h.Chain), Software: h.Software})
 	}
 	return out
 }
 
-// Decode turns a wire scan result back, refusing a hit without a
-// certificate or on an address or port the chunk did not ask for.
+// Decode turns a wire scan result back, refusing a TLS hit without a
+// certificate, an SSH hit without an identification line, and a hit on an
+// address or port the chunk did not ask for.
 func (s ScanResult) Decode(j ScanJob) (probe.ScanResult, error) {
 	out := probe.ScanResult{Probed: s.Probed, Refused: s.Refused}
 	for _, h := range s.Hits {
 		if !slices.Contains(j.Addresses, h.IP) || !slices.Contains(j.Ports, h.Port) {
 			return out, fmt.Errorf("hit %s:%d was not asked for", h.IP, h.Port)
 		}
+		if h.Protocol == probe.SSH {
+			if !strings.HasPrefix(h.Software, "SSH-") || len(h.Chain) > 0 {
+				return out, fmt.Errorf("hit %s:%d: not an SSH identification line", h.IP, h.Port)
+			}
+			out.Hits = append(out.Hits, probe.ScanHit{IP: h.IP, Port: h.Port, Protocol: probe.SSH, Software: probe.Printable(h.Software, 255)})
+			continue
+		}
 		chain, err := parseChain(h.Chain)
 		if err != nil || len(chain) == 0 {
 			return out, fmt.Errorf("hit %s:%d: no usable chain", h.IP, h.Port)
 		}
-		out.Hits = append(out.Hits, probe.ScanHit{IP: h.IP, Port: h.Port, Protocol: probe.ScanProtocol(h.Port), TLSVersion: core.Clip(h.TLSVersion, core.ShortMax), Chain: chain})
+		// The protocol follows from the port, as the scan chose it; a
+		// handshake on 22 is TLS all the same.
+		proto := probe.ScanProtocol(h.Port)
+		if proto == probe.SSH {
+			proto = probe.TLS
+		}
+		out.Hits = append(out.Hits, probe.ScanHit{IP: h.IP, Port: h.Port, Protocol: proto, TLSVersion: core.Clip(h.TLSVersion, core.ShortMax), Chain: chain})
 	}
 	return out, nil
 }

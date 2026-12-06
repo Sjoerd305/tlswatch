@@ -104,6 +104,12 @@
     {{- if or $t.SSHAlgorithms.KeyExchange $t.SSHAlgorithms.HostKey $t.SSHAlgorithms.Ciphers $t.SSHAlgorithms.MACs}}
     <section class="card pad">
       <div class="panel-head"><h2 class="h-sec">Offered algorithms</h2>{{if $d.SSHOffending}}<span class="st sm warn">{{len $d.SSHOffending}} disallowed</span>{{else}}<span class="st sm ok">none disallowed</span>{{end}}</div>
+      {{- if $t.Grade}}
+      <span class="grade-row"><span class="grade lg {{$t.GradeClass}}" title="SSH configuration grade">{{$t.Grade}}</span><span class="grade-why">{{range $i, $r := $t.GradeReasons}}{{if $i}} · {{end}}{{$r}}{{end}}</span></span>
+      {{- if gt (len $t.ConfigTest) 1}}{{range $t.ConfigTest}}
+      <div class="li"><span class="muted"><span class="mono">{{.IP}}</span> · grade</span> <span class="grade {{gradeClass .Grade}}">{{.Grade}}</span> <span class="muted">{{join .Reasons "; "}}</span></div>
+      {{- end}}{{end}}
+      {{- end}}
       <dl class="kv w110">{{template "ssh-algorithms" (dict "A" $t.SSHAlgorithms "Bad" $d.SSHOffending)}}</dl>
     </section>
     {{- end}}
