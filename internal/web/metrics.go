@@ -36,6 +36,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	p := promWriter{w: w}
 	p.metric("tlswatch_build_info", "gauge", "The running version.")
 	p.sample("tlswatch_build_info", map[string]string{"version": s.Version}, 1)
+	p.metric("tlswatch_update_available", "gauge", "1 when the daily release check finds a newer release than the running one; 0 otherwise, and while the check is off.")
+	p.sample("tlswatch_update_available", nil, map[bool]float64{true: 1}[s.updateAvailable(info(r).settings)])
 	p.metric("tlswatch_targets", "gauge", "Targets by status.")
 	for _, status := range []string{core.StatusHealthy, core.StatusWarning, core.StatusChanged, core.StatusAcknowledged, core.StatusCritical, core.StatusUnreachable, core.StatusPending, core.StatusDisabled} {
 		p.sample("tlswatch_targets", map[string]string{"status": status}, float64(m.TargetsByStatus[status]))
@@ -54,7 +56,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	for _, e := range m.CertificateTimes {
 		p.sample("tlswatch_certificate_not_after_timestamp_seconds", map[string]string{"target": e.Name, "endpoint": e.Endpoint}, float64(e.NotAfter))
 	}
-	p.metric("tlswatch_targets_by_grade", "gauge", "Enabled targets by TLS configuration grade.")
+	p.metric("tlswatch_targets_by_grade", "gauge", "Enabled targets by configuration grade, TLS or SSH.")
 	for _, g := range check.Grades {
 		p.sample("tlswatch_targets_by_grade", map[string]string{"grade": g}, float64(m.TargetsByGrade[g]))
 	}
@@ -63,7 +65,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		p.sample("tlswatch_targets_pq", map[string]string{"state": st}, float64(m.TargetsByPQ[st]))
 	}
 	if len(m.TargetGrades) > 0 {
-		p.metric("tlswatch_target_grade", "gauge", "Each enabled target's TLS configuration grade as a label; the value ranks it, 4 for A down to 1 for F.")
+		p.metric("tlswatch_target_grade", "gauge", "Each enabled target's configuration grade, TLS or SSH, as a label; the value ranks it, 4 for A down to 1 for F.")
 		for _, g := range m.TargetGrades {
 			p.sample("tlswatch_target_grade", map[string]string{"target": g.Name, "endpoint": g.Endpoint, "grade": g.Grade}, float64(check.GradeRank(g.Grade)))
 		}

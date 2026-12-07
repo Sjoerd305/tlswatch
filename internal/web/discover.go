@@ -312,6 +312,7 @@ type scanData struct {
 	S       core.Scan
 	Results []core.ScanResult
 	New     int // results no target covers
+	SSH     int // results that are SSH servers
 }
 
 func (s *Server) scanPage(w http.ResponseWriter, r *http.Request) {
@@ -333,6 +334,9 @@ func (s *Server) scanPage(w http.ResponseWriter, r *http.Request) {
 	for _, res := range d.Results {
 		if res.TargetID == 0 {
 			d.New++
+		}
+		if res.Protocol == probe.SSH {
+			d.SSH++
 		}
 	}
 	s.render(w, r, "targets-scan", &Page{Title: "Scan", Nav: "targets", Data: d, Live: sc.State == core.ScanRunning})

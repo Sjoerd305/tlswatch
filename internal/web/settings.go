@@ -20,6 +20,7 @@ import (
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/db"
 	"github.com/sjoerd305/tlswatch/internal/notify"
+	"github.com/sjoerd305/tlswatch/internal/updatecheck"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
 )
 
@@ -53,6 +54,7 @@ func (s *Server) settingsGeneralSave(w http.ResponseWriter, r *http.Request) {
 		ServerDiscovery: r.PostFormValue("server_discovery") == "1",
 		TimeZone:        strings.TrimSpace(r.PostFormValue("time_zone")),
 		Metrics:         r.PostFormValue("metrics") == "1",
+		UpdateCheck:     r.PostFormValue("update_check") == "1",
 	}
 	// The token stays unless the admin asks for a new one; SaveGeneral
 	// makes the first.
@@ -65,7 +67,10 @@ func (s *Server) settingsGeneralSave(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.Core.Audit(r.Context(), user(r).Email, "settings.general", "general", fmt.Sprintf("base_url=%s behind_proxy=%v trusted_proxies=%q allow_local=%v public_discovery=%v server_discovery=%v time_zone=%s metrics=%v metrics_token=%s", g.BaseURL, g.BehindProxy, g.TrustedProxies, g.AllowLocal, g.PublicDiscovery, g.ServerDiscovery, g.TimeZone, g.Metrics, map[bool]string{true: "rotated", false: "kept"}[r.PostFormValue("metrics_rotate") == "1"]))
+	s.Core.Audit(r.Context(), user(r).Email, "settings.general", "general", fmt.Sprintf("base_url=%s behind_proxy=%v trusted_proxies=%q allow_local=%v public_discovery=%v server_discovery=%v time_zone=%s metrics=%v metrics_token=%s update_check=%v", g.BaseURL, g.BehindProxy, g.TrustedProxies, g.AllowLocal, g.PublicDiscovery, g.ServerDiscovery, g.TimeZone, g.Metrics, map[bool]string{true: "rotated", false: "kept"}[r.PostFormValue("metrics_rotate") == "1"], g.UpdateCheck))
+	if g.UpdateCheck && !info(r).settings.General.UpdateCheck {
+		s.Updates.Kick()
+	}
 	s.back(w, r, "/settings/general", "General settings saved.", "ok")
 }
 
@@ -426,6 +431,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		v.Set(k, trimPct(v.Get(k)))
 		return n(k)
 	}
+	_, sshList := parseSSHListForm(v)
 	d := config.Defaults{
 		Manual:        config.Thresholds{WarnDays: n("manual_warn"), CritDays: n("manual_crit"), WarnPct: pct("manual_warn_pct"), CritPct: pct("manual_crit_pct")},
 		Managed:       config.Thresholds{WarnDays: n("managed_warn"), CritDays: n("managed_crit"), WarnPct: pct("managed_warn_pct"), CritPct: pct("managed_crit_pct")},
@@ -441,6 +447,7 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		DigestEnabled: v.Get("digest_enabled") == "1",
 		DigestWeekday: n("digest_weekday"),
 		DigestHour:    n("digest_hour"),
+		SSHDisallowed: sshList,
 	}
 	if cur.Locked("workers") {
 		d.Workers = cur.Defaults.Workers
@@ -468,8 +475,8 @@ func (s *Server) settingsDefaultsSave(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.Core.Audit(r.Context(), user(r).Email, "settings.defaults", "defaults", fmt.Sprintf("manual=%d/%d %d%%/%d%% managed=%d/%d %d%%/%d%% interval=%s workers=%d retention=%d digest=%v",
-		d.Manual.WarnDays, d.Manual.CritDays, d.Manual.WarnPct, d.Manual.CritPct, d.Managed.WarnDays, d.Managed.CritDays, d.Managed.WarnPct, d.Managed.CritPct, durationLabel(d.IntervalS), d.Workers, d.RetentionDays, d.DigestEnabled))
+	s.Core.Audit(r.Context(), user(r).Email, "settings.defaults", "defaults", fmt.Sprintf("manual=%d/%d %d%%/%d%% managed=%d/%d %d%%/%d%% interval=%s workers=%d retention=%d digest=%v ssh_disallowed=%d",
+		d.Manual.WarnDays, d.Manual.CritDays, d.Manual.WarnPct, d.Manual.CritPct, d.Managed.WarnDays, d.Managed.CritDays, d.Managed.WarnPct, d.Managed.CritPct, durationLabel(d.IntervalS), d.Workers, d.RetentionDays, d.DigestEnabled, len(d.SSHDisallowed)))
 	s.Sched.Reload()
 	s.back(w, r, "/settings/defaults", "Defaults saved. Targets with their own values keep them.", "ok")
 }
@@ -883,6 +890,9 @@ type aboutData struct {
 	LastCheck time.Time
 	Backlog   int
 	Env       map[string]string
+	// The release check: whether it is on, and what it found.
+	UpdateCheck bool
+	Update      updatecheck.Status
 }
 
 var started = time.Now()
@@ -892,6 +902,7 @@ func (s *Server) settingsAbout(w http.ResponseWriter, r *http.Request) {
 	s.settingsPage(w, r, http.StatusOK, "settings-about", "about", "Settings", aboutData{
 		Version: s.Version, Go: runtime.Version(), DBPath: s.Core.DB.Path, Schema: db.SchemaVersion(), Listen: s.Listen,
 		Started: started, Checks: st.Checks, LastCheck: st.LastCheck, Backlog: st.Backlog, Env: info(r).settings.Env,
+		UpdateCheck: info(r).settings.General.UpdateCheck, Update: s.Updates.Status(),
 	})
 }
 

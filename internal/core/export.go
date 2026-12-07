@@ -18,6 +18,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/config"
 	"github.com/sjoerd305/tlswatch/internal/ct"
 	"github.com/sjoerd305/tlswatch/internal/probe"
@@ -59,7 +60,13 @@ type TargetRecord struct {
 	// Pin is a pinned certificate set by hand (trust self-signed): its
 	// SHA-256. A pin learned on a check is state, not configuration, and
 	// is left out; an import without pin keeps the target's pin.
-	Pin            string    `yaml:"pin,omitempty"`
+	Pin string `yaml:"pin,omitempty"`
+	// SSHPin is the pinned host keys of an SSH target when set by hand,
+	// one fingerprint each; like Pin, learned keys are left out and an
+	// import without them keeps the target's. SSHDisallowed is the
+	// target's own disallowed algorithms; absent follows the setting.
+	SSHPin         []string  `yaml:"ssh_pin,omitempty"`
+	SSHDisallowed  *[]string `yaml:"ssh_disallowed,omitempty,flow"`
 	Renewal        string    `yaml:"renewal,omitempty"`
 	ExpectedIssuer string    `yaml:"expected_issuer,omitempty"`
 	WarnDays       *int      `yaml:"warn_days,omitempty"`
@@ -220,6 +227,16 @@ func targetRecord(t Target, r exportRefs) TargetRecord {
 	}
 	if t.PinSource == PinManual && t.Trust == probe.TrustSelfSigned {
 		rec.Pin = t.PinnedFP
+	}
+	if t.IsSSH() {
+		rec.ServerName, rec.SkipConfigTest = "", false
+		if t.PinSource == PinManual {
+			rec.SSHPin = SSHPinLines(t.SSHPinned)
+		}
+		if t.SSHDisallowed != nil {
+			list := slices.Clone(*t.SSHDisallowed)
+			rec.SSHDisallowed = &list
+		}
 	}
 	if t.RenewalSet {
 		rec.Renewal = "manual"
@@ -687,8 +704,14 @@ func (s *Service) PlanImport(ctx context.Context, data []byte) (ImportPlan, erro
 		if old, ok := matched[n]; ok {
 			c.id = old.ID
 			switch {
-			case r.rec.Pin == "":
+			case t.IsSSH() && len(r.rec.SSHPin) == 0:
 				// No pin in the file keeps the target's.
+				t.SSHPinned, t.PinSource = old.SSHPinned, old.PinSource
+			case t.IsSSH():
+				if old.PinSource == PinManual && len(old.SSHPinned) == len(t.SSHPinned) && check.SSHKeySetID(old.SSHPinned) == check.SSHKeySetID(t.SSHPinned) {
+					t.SetSSHPin = nil // the same keys, set by hand already
+				}
+			case r.rec.Pin == "":
 				t.PinnedFP, t.PinSource = old.PinnedFP, old.PinSource
 			case old.PinSource == PinManual && old.PinnedFP == t.PinnedFP:
 				t.SetPin = nil // the same pin, set by hand already
@@ -865,6 +888,24 @@ func targetFromRecord(rec TargetRecord, r exportRefs, st config.Settings) (Targe
 		default:
 			t.PinnedFP, t.PinSource, t.SetPin = fp, PinManual, &fp
 		}
+	}
+	if len(rec.SSHPin) > 0 {
+		keys, err := ParseSSHPin(strings.Join(rec.SSHPin, "\n"))
+		switch {
+		case err != nil:
+			errs = append(errs, "ssh_pin: "+err.Error())
+		case t.Protocol != probe.SSH:
+			errs = append(errs, "ssh_pin is only for protocol ssh")
+		case len(keys) > 0:
+			t.SSHPinned, t.PinSource, t.SetSSHPin = keys, PinManual, &keys
+		}
+	}
+	if rec.SSHDisallowed != nil {
+		if t.Protocol != probe.SSH {
+			errs = append(errs, "ssh_disallowed is only for protocol ssh")
+		}
+		list := check.ParseSSHList(strings.Join(*rec.SSHDisallowed, "\n"))
+		t.SSHDisallowed = &list
 	}
 	if rec.Node != "" {
 		if id, msg := r.node(rec.Node); msg != "" {

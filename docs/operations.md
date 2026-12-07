@@ -12,6 +12,39 @@ Then, in the browser:
 4. **Settings › Users**: invite people. Password users get a one-time link (mailed through the first SMTP channel when there is one and the Public URL under Settings › General is set; otherwise you pass the link on yourself); Google users just sign in.
 5. **Targets › Add target**.
 
+## Without Docker
+
+On Linux with systemd, the install script on every release sets tlswatch up as a service:
+
+```sh
+curl -fsSL https://github.com/sjoerd305/tlswatch/releases/latest/download/install.sh | sudo sh
+# a fixed release:                     … | sudo sh -s -- --version vX.Y.Z
+# and create the first admin as well:  … | sudo sh -s -- --admin-email you@example.org
+```
+
+Read it first with `curl -fsSL …/install.sh | less`; its SHA-256 is in the release's signed `SHA256SUMS`. It runs on amd64, arm64 and armv7, fetches with `curl` or `wget`, and installs releases from v0.1.6 on. It downloads the binary with `SHA256SUMS` and checks the SHA-256; with OpenSSL 3 or newer it also checks `SHA256SUMS.sig` against the release key built into the script, and without it says that only the checksum was checked. Without systemd, or on another system, follow the same layout by hand: `scripts/tlswatch.service` in the repository (also on every release) is the unit the script writes.
+
+What it puts where:
+
+| Path | What |
+| --- | --- |
+| `/usr/local/bin/tlswatch` | The binary, owned by root; the server does not update itself |
+| `/var/lib/tlswatch/` | The database and `secret.key`, mode 0700, owned by the system user `tlswatch` |
+| `/etc/tlswatch.env` | Sets only `TLSWATCH_DB=/var/lib/tlswatch/tlswatch.db`; the other environment overrides are listed there commented out, since every setting is made in the UI |
+| `/etc/systemd/system/tlswatch.service` | Runs `tlswatch serve` as `tlswatch` with the env file, restarted when it stops, with the file system read-only except `/var/lib/tlswatch`, no capabilities and no new privileges |
+
+tlswatch listens on `127.0.0.1:8080`, as it always does. With `--admin-email` the script runs `tlswatch create-admin` and writes the one-time password link to `/var/lib/tlswatch/admin-link` (`sudo cat` it, then delete it), so the setup screen is never open to whoever reaches the port first; without it, open the setup screen right away. When the reverse proxy runs on another host, set `TLSWATCH_LISTEN=0.0.0.0:8080` in `/etc/tlswatch.env`, allow only the proxy to that port, and see [API access and reverse proxy](#api-access-and-reverse-proxy) for **Behind a reverse proxy** and **Trusted proxies**. Restart after changing the env file: `sudo systemctl restart tlswatch`. The script writes the unit again on every upgrade, so change it with a drop-in (`sudo systemctl edit tlswatch`), for example a `ReadWritePaths=` for a backup directory elsewhere; the env file is yours once written and an upgrade leaves it alone.
+
+**Commands.** Run the `tlswatch` commands as the user `tlswatch` with the env file loaded, never as root: root's shell does not read `/etc/tlswatch.env`, so `backup` would look for `./data`, `create-admin` would make a new, empty database there, and `rotate-key` would leave a `secret.key` the service cannot read.
+
+```sh
+sudo -u tlswatch sh -c 'set -a; . /etc/tlswatch.env; exec tlswatch backup /var/lib/tlswatch/manual.db'
+```
+
+**Upgrading.** Run the same command again, with `--version` for a fixed release. When the service exists, the script stops it, writes `before-<version>.db` next to the database with `tlswatch backup`, swaps the binary, starts the service and waits up to two minutes for `tlswatch healthcheck`. When the new version does not become healthy, it puts the old binary back, restores the database from that backup (the new version migrated it at start, and an older binary refuses a newer schema) and starts the old version; the reason the new one failed is in `journalctl -u tlswatch`. A release older than the one installed is refused for the same reason. Remove old `before-*.db` files when you no longer need them.
+
+**Uninstalling.** `… | sudo sh -s -- --uninstall` removes the service and the binary and keeps `/var/lib/tlswatch` and `/etc/tlswatch.env`, so installing again carries on with the same data. `--purge` removes those and the user `tlswatch` too.
+
 ## API access and reverse proxy
 
 Create a personal API token under Account and send it as `Authorization: Bearer <token>` to `/api/v2`. A valid token has its own limit of 10 requests per second with a burst of 100, across all addresses using that token. Other clients sharing its address cannot exhaust this per-token budget without possessing the token.
@@ -84,6 +117,7 @@ Only `TLSWATCH_LISTEN`, `TLSWATCH_DB`, `TLSWATCH_SECRET_KEY_FILE`, `TLSWATCH_LOG
 | `TLSWATCH_SERVER_DISCOVERY` | General › Allow discovery scans from this server (`false`: scans run from nodes only; for a server in a hosting network) |
 | `TLSWATCH_METRICS` | General › Serve Prometheus metrics |
 | `TLSWATCH_METRICS_TOKEN` | General › Metrics token (16 characters at least) |
+| `TLSWATCH_UPDATE_CHECK` | General › Check for new releases (`false`: never ask GitHub) |
 | `TZ` | General › Time zone |
 | `TLSWATCH_WORKERS` | Defaults › Concurrent probes |
 | `TLSWATCH_RETENTION_DAYS` | Defaults › History retention |
@@ -104,13 +138,16 @@ Values are checked against the same ranges as the UI (retention 7 to 3650 days, 
 
 ## Upgrading
 
+Once a day the server asks GitHub for the newest release (Settings › General › Check for new releases, on by default; `TLSWATCH_UPDATE_CHECK=false` switches it off). When a newer one exists, Settings › About says so with a link to its release notes, and About in the settings navigation is marked. The request goes to `api.github.com` through the outbound proxy and sends nothing about the instance; when the server has no route there, About shows why the check failed and nothing else changes. Upgrading stays your step:
+
 Every release upgrades from every earlier one by replacing the binary or the image; CI tests this from the oldest release on every change. From 1.0 on, a minor or patch release keeps the REST API, the webhook payload, the metric names, `tlswatch check`, exports, backups and environment variables working as they were (see Compatibility from 1.0 in the specification). Fixes go into the latest release only, so stay on it.
 
 1. **Read the changelog** from your version up. A line that starts with **Breaking** changes something a script, dashboard or alert rule may depend on; before 1.0 that can happen in any release, after it only in a major one.
 2. **Make a backup** first: `tlswatch backup /backups/before-upgrade.db`, or Settings › Backup. A downgrade is not possible (an older binary refuses the newer database), so going back means restoring this backup with the old version.
 3. **Replace and restart.**
    - Docker Compose: change the image tag (`ghcr.io/sjoerd305/tlswatch:v0.1.4`; pinning a version instead of `latest` decides when you upgrade), then `docker compose pull && docker compose up -d`.
-   - Binary: download the release and its `SHA256SUMS`, check it (`sha256sum -c --ignore-missing SHA256SUMS`; `SHA256SUMS.sig` is signed with the release key, see SECURITY.md), stop the service, replace the file, start it.
+   - Installed with the install script: run it again (see [Without Docker](#without-docker)); it takes the backup, swaps the binary and goes back to the old one and the backup when the new version does not become healthy.
+   - Binary installed by hand: download the release and its `SHA256SUMS`, check it (`sha256sum -c --ignore-missing SHA256SUMS`; `SHA256SUMS.sig` is signed with the release key, see SECURITY.md), stop the service, replace the file, start it.
 4. **Check** that `/healthz` answers 200, `tlswatch version` (or `tlswatch_build_info`) names the new version, and the overview looks as before. The migrations ran at start, each in its own transaction.
 5. **Nodes** follow on their own when Settings › Nodes keeps them on the server's version (the default): one at a time, only to signed releases. A node in a container is updated by pulling its image with the same tag.
 
@@ -120,7 +157,7 @@ If the new version does not start, its log names the reason: most often a migrat
 
 `GET /healthz` answers 200 with JSON (`database`, `scheduler_running`, `last_check`, `backlog`, `overdue_s`) and 503 when the database is unreachable, the scheduler stalled, or the oldest due check has waited more than an hour (`overdue_s` > 3600: workers stuck or too few). `tlswatch healthcheck` calls it on `TLSWATCH_LISTEN` and exits non-zero when it is not 200; the Docker image uses it as its `HEALTHCHECK`.
 
-With *Serve Prometheus metrics* on (Settings › General, or `TLSWATCH_METRICS=true`), `GET /metrics` with `Authorization: Bearer <token>` (the token is shown under Settings › General once metrics are on, or set by `TLSWATCH_METRICS_TOKEN`; in Prometheus: `authorization: { credentials: <token> }`) returns `tlswatch_targets{status}`, `tlswatch_findings_open{severity}`, `tlswatch_alerts{state}`, `tlswatch_certificate_not_after_timestamp_seconds{target,endpoint}`, `tlswatch_targets_by_grade{grade}`, `tlswatch_target_grade{target,endpoint,grade}`, `tlswatch_ct_issuances{state}`, `tlswatch_ct_last_poll_timestamp_seconds{domain}`, `tlswatch_checks_total`, `tlswatch_audit_failures_total` (audit entries the database refused; each is in the server log), `tlswatch_scheduler_backlog`, `tlswatch_scheduler_overdue_seconds`, `tlswatch_scheduler_running`, `tlswatch_last_check_timestamp_seconds` and `tlswatch_build_info{version}`. It names every target and its weaknesses, which is why it takes the token and not, like `/healthz`, anyone who can reach it. Example alert: `tlswatch_alerts{state="failed"} > 0` (a channel gave up).
+With *Serve Prometheus metrics* on (Settings › General, or `TLSWATCH_METRICS=true`), `GET /metrics` with `Authorization: Bearer <token>` (the token is shown under Settings › General once metrics are on, or set by `TLSWATCH_METRICS_TOKEN`; in Prometheus: `authorization: { credentials: <token> }`) returns `tlswatch_targets{status}`, `tlswatch_findings_open{severity}`, `tlswatch_alerts{state}`, `tlswatch_certificate_not_after_timestamp_seconds{target,endpoint}`, `tlswatch_targets_by_grade{grade}`, `tlswatch_target_grade{target,endpoint,grade}`, `tlswatch_ct_issuances{state}`, `tlswatch_ct_last_poll_timestamp_seconds{domain}`, `tlswatch_checks_total`, `tlswatch_audit_failures_total` (audit entries the database refused; each is in the server log), `tlswatch_scheduler_backlog`, `tlswatch_scheduler_overdue_seconds`, `tlswatch_scheduler_running`, `tlswatch_last_check_timestamp_seconds`, `tlswatch_build_info{version}` and `tlswatch_update_available` (1 when a newer release exists). It names every target and its weaknesses, which is why it takes the token and not, like `/healthz`, anyone who can reach it. Example alerts: `tlswatch_alerts{state="failed"} > 0` (a channel gave up), `tlswatch_update_available == 1` (time to upgrade).
 
 Logs are JSON lines on stdout; set `TLSWATCH_LOG_JSON=false` for text and `TLSWATCH_DEBUG=true` for debug logging. Every response carries an `X-Request-ID`, which the log lines of that request repeat. Requests are logged at info level when they fail (status 400 or higher) or take at least 2 seconds, otherwise at debug level. Successful `/agent/` requests stay at debug level regardless of duration, including long polls and installation downloads. On shutdown tlswatch waits up to 15 seconds for running checks and alert deliveries.
 
@@ -145,6 +182,22 @@ tlswatch probes from where it runs. Internal addresses must be reachable from th
 IPv6: an address behind a name is probed only when the host has an IPv6 route; otherwise its AAAA records are skipped and the target says so. A server without IPv6 therefore never sees a stale certificate on the IPv6 side of a dual-stack name, which is where half of the visitors may land. In Docker a container has no IPv6 even on a host that does, until it is switched on: `"ipv6": true` (with a `fixed-cidr-v6`) in `/etc/docker/daemon.json`, or `enable_ipv6: true` on the Compose network. A node on a network with IPv6 covers it otherwise.
 
 In a hosting network, switch off discovery scans from the server (`TLSWATCH_SERVER_DISCOVERY=false`, which an instance's admins cannot switch back): the private ranges there are the provider's, and a provider's abuse detection reports a server that walks address ranges. Discovery then runs from nodes inside the networks it is for.
+
+## SSH targets
+
+A target with protocol `ssh` (port 22 unless you say otherwise) watches an SSH server's host keys and the algorithms it offers. Nothing is probed for SSH unless you add such a target.
+
+What the server sees: per check and per address, one connection that reads the server's algorithm list and one per host key type it offers (usually two or three), one after the other, each closed before authentication. tlswatch sends no user name and tries no login. OpenSSH logs each as `Connection closed by <address> port <port> [preauth]`, from the address of the tlswatch server or of the node that probes the target. No login fails, so a tool that bans addresses for failed logins normally leaves them alone; one set to count every disconnect before authentication (fail2ban's `sshd` jail with `mode = aggressive`, for instance) may ban the probing address, so exempt it there (`ignoreip` in fail2ban). With the default interval that is a handful of connections a day.
+
+The first check pins the keys it reads. If you would rather not trust the first check, enter the keys under "Pinned host keys" on the target form before it runs: on the SSH server, `for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done` prints one line per key that can be pasted as it is. After a planned key replacement the target shows "host key changed"; confirm it on the Findings page to take the new keys as the pin.
+
+The algorithms that are reported are those on the list under Settings › Defaults › SSH targets. You pick it by family rather than by name: the broken ones (no encryption, RC4, single DES, the 1024-bit Diffie-Hellman group, DSA) and CBC ciphers, MD5 MACs and SHA-1 group exchange are ticked to begin with. Tick the old but common families (SHA-1 signatures as in `ssh-rsa`, SHA-1 MACs, SHA-1 key exchange) for a stricter policy, or give one target its own list on its form, for the old switch that cannot do better; on an existing target the form tags the families its server offers, so you see what a box would report. Anything the families do not cover goes under Other names, where `*` stands for any characters.
+
+An SSH target also gets a grade, A to F, next to its offered algorithms and in the grade column of the targets list. It sorts servers by how well they are configured without alerting: a server that only offers SHA-1 next to better algorithms is a B with no finding. A C for Terrapin (CVE-2023-48795) goes away once the server offers strict key exchange, which OpenSSH 9.6 and later do. Your dashboards on `tlswatch_target_grade` and `tlswatch_targets_by_grade` now include SSH targets, so filter on the target if a panel should show TLS only.
+
+Discovery finds SSH servers too, but only on the ports you give it: add `22` to a scan's ports to sweep for SSH, and any other port where an SSH server answers is found as well. Port 22 is not scanned by default because every SSH server logs the connection, and a sweep of a range on port 22 looks like the start of a brute-force attempt to fail2ban and to intrusion detection; exempt the address you scan from, or scan from a node. A node finds SSH servers once it runs this version.
+
+A target probed from a node needs a node of this version or later; an older one is refused when the target is saved, and updates itself as nodes do.
 
 ## Certificate Transparency
 

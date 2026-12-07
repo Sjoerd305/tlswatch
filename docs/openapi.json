@@ -727,6 +727,65 @@
         ],
         "type": "object"
       },
+      "SSHAlgs": {
+        "additionalProperties": true,
+        "properties": {
+          "ciphers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "host_key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key_exchange": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "macs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key_exchange",
+          "host_key",
+          "ciphers",
+          "macs"
+        ],
+        "type": "object"
+      },
+      "SSHKey": {
+        "additionalProperties": true,
+        "properties": {
+          "bits": {
+            "description": "The key size where the type has one (ssh-rsa); 0 otherwise or when pinned by fingerprint.",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "description": "SHA256: followed by the unpadded base64 of the SHA-256 of the key, as ssh-keygen -l prints it.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The key type, for example ssh-ed25519.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "bits",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
       "ScanSchedule": {
         "additionalProperties": true,
         "properties": {
@@ -1138,7 +1197,7 @@
             "type": "string"
           },
           "protocol": {
-            "description": "tls, smtp, imap, pop3, ftp or postgres.",
+            "description": "tls, smtp, imap, pop3, ftp, postgres or ssh. An ssh target has host keys and algorithms in the ssh_ fields and none of the certificate fields.",
             "type": "string"
           },
           "remind_crit_s": {
@@ -1181,6 +1240,45 @@
           },
           "skip_config_test": {
             "type": "boolean"
+          },
+          "ssh_algorithms": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SSHAlgs"
+              }
+            ],
+            "description": "With protocol ssh: the algorithms the server offered at the last check."
+          },
+          "ssh_disallowed": {
+            "description": "With protocol ssh: the target's own list of disallowed algorithms; null follows Settings › Defaults.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ssh_disallowed_offered": {
+            "description": "The offered algorithms that the list in force disallows.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ssh_host_keys": {
+            "description": "With protocol ssh: the host keys the last check read.",
+            "items": {
+              "$ref": "#/components/schemas/SSHKey"
+            },
+            "type": "array"
+          },
+          "ssh_pinned_host_keys": {
+            "description": "With protocol ssh: the host keys the server must show; empty until the first check learns them. pin_source, pinned_by and pinned_at say where they came from.",
+            "items": {
+              "$ref": "#/components/schemas/SSHKey"
+            },
+            "type": "array"
           },
           "status": {
             "description": "pending, healthy, warning, changed, acknowledged (every warning on it is acknowledged), critical, unreachable or disabled.",
@@ -1277,7 +1375,12 @@
           "address_count",
           "last_check",
           "next_check",
-          "last_error"
+          "last_error",
+          "ssh_host_keys",
+          "ssh_pinned_host_keys",
+          "ssh_algorithms",
+          "ssh_disallowed",
+          "ssh_disallowed_offered"
         ],
         "type": "object"
       },
@@ -1384,7 +1487,7 @@
             ]
           },
           "protocol": {
-            "description": "tls (the default), smtp, imap, pop3, ftp or postgres.",
+            "description": "tls (the default), smtp, imap, pop3, ftp, postgres or ssh. With ssh the certificate fields (server_name, trust, renewal, thresholds) are not used.",
             "type": [
               "string",
               "null"
@@ -1431,6 +1534,26 @@
           "skip_config_test": {
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "ssh_disallowed": {
+            "description": "With protocol ssh: the target's own disallowed algorithms, in which * stands for any characters; an empty list allows everything and null follows Settings › Defaults.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ssh_pinned_host_keys": {
+            "description": "With protocol ssh: pin these host keys by hand, each a SHA256 fingerprint or a public key line, so no check (and no node) sets the baseline; null or an empty list learns them again on the next check.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },

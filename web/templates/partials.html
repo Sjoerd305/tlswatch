@@ -42,10 +42,11 @@
   <td data-label="Expires" class="mono m-hide hide-1240">{{date $p.Loc $t.NotAfter}}</td>
   <td data-label="Issuer" class="m-hide hide-1140">{{if $t.Cert}}<span class="cap w180" title="{{$t.Cert.IssuerName}}">{{$t.Cert.IssuerName}}{{if eq (print $t.Trust) "self-signed"}} <span class="tag">pinned</span>{{else if $t.RenewalManaged}} <span class="tag">auto</span>{{end}}</span>{{end}}</td>
   <td data-label="TLS" class="mono muted m-hide hide-1520">{{$t.TLSVersion}}</td>
-  <td data-label="Grade" class="m-hide hide-1450">{{if $t.Grade}}<a class="grade {{$t.GradeClass}}" href="{{$p.TargetFilterHref "grade" $t.Grade}}" data-chip-for="#targets" data-chip-key="grade" data-chip-value="{{$t.Grade}}" title="{{if $t.GradeReasons}}{{join $t.GradeReasons "; "}}{{else}}Nothing to improve{{end}}">{{$t.Grade}}</a>{{end}}</td>
   {{- else}}
-  <td data-label="Days" class="num mono m-lead m-end">—</td><td data-label="Lifetime" class="m-hide hide-1380"></td><td data-label="Expires" class="mono m-hide hide-1240">—</td><td data-label="Issuer" class="m-full hide-1140">{{if $t.LastError}}<span class="muted cap w180" title="{{$t.LastError}}">{{$t.LastError}}</span>{{else}}—{{end}}</td><td data-label="TLS" class="m-hide hide-1520"></td><td data-label="Grade" class="m-hide hide-1450"></td>
+  <td data-label="Days" class="num mono m-lead m-end">—</td><td data-label="Lifetime" class="m-hide hide-1380"></td><td data-label="Expires" class="mono m-hide hide-1240">—</td><td data-label="Issuer" class="m-full hide-1140">{{if $t.LastError}}<span class="muted cap w180" title="{{$t.LastError}}">{{$t.LastError}}</span>{{else if $t.SSHKeys}}{{len $t.SSHKeys}} host {{plural (len $t.SSHKeys) "key" "keys"}} <span class="tag">pinned</span>{{else}}—{{end}}</td><td data-label="TLS" class="m-hide hide-1520"></td>
   {{- end}}
+  {{- /* The grade, of a TLS target or of an SSH target, which has no certificate. */}}
+  <td data-label="Grade" class="m-hide hide-1450">{{if $t.Grade}}<a class="grade {{$t.GradeClass}}" href="{{$p.TargetFilterHref "grade" $t.Grade}}" data-chip-for="#targets" data-chip-key="grade" data-chip-value="{{$t.Grade}}" title="{{if $t.GradeReasons}}{{join $t.GradeReasons "; "}}{{else}}Nothing to improve{{end}}">{{$t.Grade}}</a>{{end}}</td>
   <td data-label="Tags" class="hide-890">{{if $t.Tags}}{{$n := len $t.Tags}}{{$shown := $t.Tags}}{{if gt $n 3}}{{$shown = slice $t.Tags 0 2}}{{end}}<span class="tags line">{{range $shown}}<a class="tag" href="{{$p.TargetFilterHref "tag" .}}" data-chip-for="#targets" data-chip-key="tag" data-chip-value="{{.}}" title="Show only {{.}}">{{.}}</a>{{end}}{{if gt $n 3}}<span class="tag" title="{{join (slice $t.Tags 2) ", "}}">+{{sub $n 2}}</span>{{end}}</span>{{end}}</td>
   <td data-label="Checked" class="mono muted m-hide hide-1520">{{when $p.Loc $p.Now $t.LastCheck}}</td>
   <td data-label="" class="m-end act">{{if $p.Can "targets.edit"}}
@@ -57,6 +58,7 @@
 
 {{/* test-result: the "Test without saving" panel. frag{P, Item: testResult} */}}
 {{define "test-result"}}{{$p := .P}}{{$r := .Item}}
+{{- if $r.SSH}}{{template "test-result-ssh" .}}{{else}}
 <div class="panel-head"><h2 class="h-sec">Test result</h2>{{template "status" $r.Status}}</div>
 <span class="help">Probed just now · {{$r.R.Duration.Milliseconds}} ms · not saved</span>
 {{- if $r.Err}}<div class="notice crit">{{template "notice-icon" "crit"}}<div>{{$r.Err}}</div></div>{{end}}
@@ -90,6 +92,60 @@
   <span class="muted">Saved as is, this target would be <span class="st sm ok">healthy</span> with no findings.</span>
 {{- end}}
 </div>
+{{- end}}
+{{end}}
+
+{{/* test-result-ssh: the test result of an SSH target. frag{P, Item: testResult} */}}
+{{define "test-result-ssh"}}{{$p := .P}}{{$r := .Item}}{{$o := $r.SSHOut}}
+<div class="panel-head"><h2 class="h-sec">Test result</h2>{{template "status" $r.Status}}</div>
+<span class="help">Probed just now · {{$r.SSH.Duration.Milliseconds}} ms · not saved</span>
+{{- if $r.Err}}<div class="notice crit">{{template "notice-icon" "crit"}}<div>{{$r.Err}}</div></div>{{end}}
+<dl class="kv narrow">
+  {{- range $r.SSH.Addresses}}
+  <dt>Address</dt><dd class="mono">{{.IP}}{{if not .OK}} · <span class="crit-t">{{.Error}}</span>{{else if .Banner}} · <span class="muted">{{.Banner}}</span>{{end}}</dd>
+  {{- end}}
+  {{- if $r.SSH.DNSError}}<dt>DNS</dt><dd class="crit-t">{{$r.SSH.DNSError}}</dd>{{end}}
+  {{- range $r.SSH.SkippedIPv6}}<dt>Skipped</dt><dd class="mono">{{.}} · no IPv6 route</dd>{{end}}
+  {{- range $o.Keys}}
+  <dt>Key</dt><dd class="mono wrap-any">{{.Type}}{{if .Bits}} {{.Bits}}{{end}} · {{.Fingerprint}}</dd>
+  {{- end}}
+  {{- if $o.GradeChecked}}<dt>Grade</dt><dd><span class="grade {{gradeClass $o.Grade}}">{{$o.Grade}}</span> <span class="muted">{{join $o.GradeReasons "; "}}</span></dd>{{end}}
+  {{- if $o.Answered}}{{template "ssh-algorithms" (dict "A" $o.Algorithms "Bad" $o.Disallowed)}}{{end}}
+</dl>
+<div class="sect">
+{{- if $r.Findings}}
+  <span class="label">Saved as is, this target would open</span>
+  {{- range $r.Findings}}
+  <div class="timeline"><div class="ev"><span class="pill {{.Severity.Class}}">{{.Severity.Short}}</span><span><span class="strong">{{.Kind.Label}}</span> · {{.Details}}</span></div></div>
+  {{- end}}
+{{- else if eq $r.Status "healthy"}}
+  <span class="muted">Saved as is, this target would be <span class="st sm ok">healthy</span> with no findings{{if $o.Pin}}, and these host keys would be pinned{{end}}.</span>
+{{- end}}
+</div>
+{{end}}
+
+{{/* ssh-algorithms: the four lists a server offers as dt/dd pairs, the disallowed names marked. dict "A" probe.SSHAlgorithms "Bad" []string */}}
+{{define "ssh-algorithms"}}{{$bad := .Bad}}
+  {{- range $row := (sshLists .A)}}
+  <dt>{{$row.Label}}</dt><dd class="mono wrap-any">{{range $i, $n := $row.Names}}{{if $i}}, {{end}}{{if has $bad $n}}<span class="warn-t" title="disallowed">{{$n}}</span>{{else}}{{$n}}{{end}}{{else}}<span class="muted">none</span>{{end}}</dd>
+  {{- end}}
+{{end}}
+
+{{/* ssh-families: the disallowed list as a checkbox per family and a field
+     for other names. dict{L: sshListForm, Algs: the target's offered
+     algorithms or nil, ID: id of the other-names field, Err} */}}
+{{define "ssh-families"}}{{$l := .L}}{{$algs := .Algs}}
+<div class="fgrid c3 ssh-families">
+  {{- range sshFamilyGroups}}
+  <fieldset><legend class="label">{{.Label}}</legend>
+    {{- range .Families}}
+    <label class="check"><input type="checkbox" name="ssh_family" value="{{.Key}}"{{if has $l.Picked .Key}} checked{{end}}> {{.Label}}{{with sshOffered . $algs}} <span class="tag" title="{{join . ", "}}">offered</span>{{end}}</label>
+    <span class="help mono">{{join .Patterns ", "}}</span>
+    {{- end}}
+  </fieldset>
+  {{- end}}
+</div>
+<div class="field"><label class="label" for="{{.ID}}">Other names</label><input id="{{.ID}}" name="ssh_disallowed" class="input mono{{if .Err}} invalid{{end}}" value="{{$l.Other}}" spellcheck="false" autocomplete="off"><span class="help">Separated by commas; * stands for any characters.</span>{{template "err" .Err}}</div>
 {{end}}
 
 {{/* finding-panel: acknowledge form and alert timeline. frag{P, Item: findingPanel} */}}
@@ -98,7 +154,8 @@
 <p class="muted">{{$f.Details}}</p>
 {{- if and $f.Open $d.CanAck}}
   {{- if $f.Kind.AckResolves}}
-  <p class="muted">Confirming accepts the new certificate as intended and resolves the finding.</p>
+  {{- $k := print $f.Kind}}
+  <p class="muted">{{if eq $k "host_key_changed"}}Confirming pins the host keys the server serves now and resolves the finding.{{else if eq $k "unknown_endpoint"}}Confirming marks the endpoint as known, so this schedule does not report it again, and resolves the finding.{{else if eq $k "caa_violation"}}Confirming accepts the issuance as intended and resolves the finding.{{else}}Confirming accepts the new certificate as intended and resolves the finding.{{end}}</p>
   {{- else}}
   <p class="muted">Reminders stop. Escalation and the recovery notice still go out. Visible to everyone on the finding.</p>
   {{- end}}
@@ -147,7 +204,7 @@
   {{- if .Can "audit.view"}}<a href="/settings/audit"{{if eq .SettingsNav "audit"}} class="on" aria-current="page"{{end}}>Audit log</a>{{end}}
   {{- if .Can "settings.manage"}}<a href="/settings/export"{{if eq .SettingsNav "export"}} class="on" aria-current="page"{{end}}>Export</a>{{end}}
   {{- if .Can "settings.manage"}}<a href="/settings/backup"{{if eq .SettingsNav "backup"}} class="on" aria-current="page"{{end}}>Backup</a>{{end}}
-  {{- if .Can "settings.manage"}}<a href="/settings/about"{{if eq .SettingsNav "about"}} class="on" aria-current="page"{{end}}>About</a>{{end}}
+  {{- if .Can "settings.manage"}}<a href="/settings/about"{{if eq .SettingsNav "about"}} class="on" aria-current="page"{{end}}>About{{if .UpdateAvailable}} <span class="st sm warn" title="A newer release is available"><span class="sr-only">newer release available</span></span>{{end}}</a>{{end}}
 </nav>
 {{end}}
 
@@ -199,8 +256,8 @@
 
 {{/* target-trust-fields, target-schedule-fields, target-org-fields: the settings a target shares with others, used by the target form and the bulk add form. dict "P" page "F" targetForm */}}
 {{define "target-trust-fields"}}{{$p := .P}}{{$f := .F}}{{$t := $f.T}}{{$e := $f.Errors}}{{$d := $p.Settings.Defaults}}
-    <p class="form-sec">Trust</p>
-    <div class="fgrid trust">
+    <p class="form-sec tls-only">Trust</p>
+    <div class="fgrid trust tls-only">
       <div class="field"><span class="label" id="trust-label">Verify against</span>
         <div class="seg" role="radiogroup" aria-labelledby="trust-label">
           <label><input type="radio" name="trust_mode" value="system"{{if eq (print $t.Trust) "system"}} checked{{end}}><span>System store</span></label>
@@ -213,7 +270,7 @@
           {{- range $f.Bundles}}<option value="{{.ID}}"{{if eq .ID $t.BundleID}} selected{{end}}>{{.Name}} ({{len .Certs}})</option>{{end}}
         </select>{{template "err" $e.bundle_id}}</div>
     </div>
-    <div class="fgrid c2 end">
+    <div class="fgrid c2 end tls-only">
       <div class="field"><label class="label" for="renewal">Renewal</label>
         <select id="renewal" name="renewal" class="input">
           <option value="auto"{{if eq $f.Renewal "auto"}} selected{{end}}>Detect from issuer (ACME → managed)</option>
@@ -226,12 +283,12 @@
 {{end}}
 
 {{define "target-schedule-fields"}}{{$p := .P}}{{$f := .F}}{{$t := $f.T}}{{$e := $f.Errors}}{{$d := $p.Settings.Defaults}}
-    <p class="form-sec">Thresholds and schedule</p>
+    <p class="form-sec"><span class="tls-only">Thresholds and schedule</span><span class="ssh-only">Schedule</span></p>
     <div class="fgrid c4">
-      <div class="field"><label class="label" for="warn">Warning, days</label><input id="warn" name="warn_days" class="input mono{{if $e.warn_days}} invalid{{end}}" value="{{$f.Warn}}" inputmode="numeric" placeholder="{{$d.Manual.WarnDays}} manual · {{$d.Managed.WarnDays}} managed">{{template "err" $e.warn_days}}</div>
-      <div class="field"><label class="label" for="warnpct">Warning, % of lifetime left</label><input id="warnpct" name="warn_pct" class="input mono{{if $e.warn_pct}} invalid{{end}}" value="{{$f.WarnPct}}" inputmode="numeric" placeholder="{{pct $d.Manual.WarnPct}} manual · {{pct $d.Managed.WarnPct}} managed">{{template "err" $e.warn_pct}}</div>
-      <div class="field"><label class="label" for="crit">Critical, days</label><input id="crit" name="crit_days" class="input mono{{if $e.crit_days}} invalid{{end}}" value="{{$f.Crit}}" inputmode="numeric" placeholder="{{$d.Manual.CritDays}} manual · {{$d.Managed.CritDays}} managed">{{template "err" $e.crit_days}}</div>
-      <div class="field"><label class="label" for="critpct">Critical, % of lifetime left</label><input id="critpct" name="crit_pct" class="input mono{{if $e.crit_pct}} invalid{{end}}" value="{{$f.CritPct}}" inputmode="numeric" placeholder="{{pct $d.Manual.CritPct}} manual · {{pct $d.Managed.CritPct}} managed">{{template "err" $e.crit_pct}}</div>
+      <div class="field tls-only"><label class="label" for="warn">Warning, days</label><input id="warn" name="warn_days" class="input mono{{if $e.warn_days}} invalid{{end}}" value="{{$f.Warn}}" inputmode="numeric" placeholder="{{$d.Manual.WarnDays}} manual · {{$d.Managed.WarnDays}} managed">{{template "err" $e.warn_days}}</div>
+      <div class="field tls-only"><label class="label" for="warnpct">Warning, % of lifetime left</label><input id="warnpct" name="warn_pct" class="input mono{{if $e.warn_pct}} invalid{{end}}" value="{{$f.WarnPct}}" inputmode="numeric" placeholder="{{pct $d.Manual.WarnPct}} manual · {{pct $d.Managed.WarnPct}} managed">{{template "err" $e.warn_pct}}</div>
+      <div class="field tls-only"><label class="label" for="crit">Critical, days</label><input id="crit" name="crit_days" class="input mono{{if $e.crit_days}} invalid{{end}}" value="{{$f.Crit}}" inputmode="numeric" placeholder="{{$d.Manual.CritDays}} manual · {{$d.Managed.CritDays}} managed">{{template "err" $e.crit_days}}</div>
+      <div class="field tls-only"><label class="label" for="critpct">Critical, % of lifetime left</label><input id="critpct" name="crit_pct" class="input mono{{if $e.crit_pct}} invalid{{end}}" value="{{$f.CritPct}}" inputmode="numeric" placeholder="{{pct $d.Manual.CritPct}} manual · {{pct $d.Managed.CritPct}} managed">{{template "err" $e.crit_pct}}</div>
       <div class="field"><label class="label" for="interval">Interval</label>
         <select id="interval" name="interval_s" class="input">
           <option value="">Default ({{duration $d.IntervalS}})</option>
@@ -240,19 +297,19 @@
       <div class="field"><label class="label" for="addr">Addresses</label>
         <select id="addr" name="addresses" class="input"><option value="all"{{if $t.AllAddresses}} selected{{end}}>All, max 8</option><option value="first"{{if not $t.AllAddresses}} selected{{end}}>First only</option></select></div>
     </div>
-    <span class="help lift">A threshold fires once both its days and its share of the lifetime have passed. Empty fields follow Settings › Defaults: warning {{threshold $d.Manual.WarnDays $d.Manual.WarnPct}} and critical {{threshold $d.Manual.CritDays $d.Manual.CritPct}} for manual renewal, {{threshold $d.Managed.WarnDays $d.Managed.WarnPct}} and {{threshold $d.Managed.CritDays $d.Managed.CritPct}} for renewal managed. A percentage of 0 means days only.</span>
+    <span class="help lift tls-only">A threshold fires once both its days and its share of the lifetime have passed. Empty fields follow Settings › Defaults: warning {{threshold $d.Manual.WarnDays $d.Manual.WarnPct}} and critical {{threshold $d.Manual.CritDays $d.Manual.CritPct}} for manual renewal, {{threshold $d.Managed.WarnDays $d.Managed.WarnPct}} and {{threshold $d.Managed.CritDays $d.Managed.CritPct}} for renewal managed. A percentage of 0 means days only.</span>
     <details{{if or $f.Timeout $f.Retries $f.Debounce $f.RemindW $f.RemindC $f.RenewalPt $t.SkipLegacy $e.timeout_s $e.retries $e.debounce $e.remind_warn_s $e.remind_crit_s $e.renewal_pct}} open{{end}}>
       <summary class="label">Probe and reminder settings</summary>
       <div class="fgrid c4">
         <div class="field"><label class="label" for="timeout">Timeout, s</label><input id="timeout" name="timeout_s" class="input mono{{if $e.timeout_s}} invalid{{end}}" value="{{$f.Timeout}}" inputmode="numeric" placeholder="{{$d.TimeoutS}}">{{template "err" $e.timeout_s}}</div>
         <div class="field"><label class="label" for="retries">Retries</label><input id="retries" name="retries" class="input mono{{if $e.retries}} invalid{{end}}" value="{{$f.Retries}}" inputmode="numeric" placeholder="{{$d.Retries}}">{{template "err" $e.retries}}</div>
         <div class="field"><label class="label" for="debounce">Debounce, checks</label><input id="debounce" name="debounce" class="input mono{{if $e.debounce}} invalid{{end}}" value="{{$f.Debounce}}" inputmode="numeric" placeholder="{{$d.Debounce}}">{{template "err" $e.debounce}}</div>
-        <div class="field"><label class="label" for="legacy">Configuration test</label>
+        <div class="field tls-only"><label class="label" for="legacy">Configuration test</label>
           <select id="legacy" name="legacy" class="input"><option value="on"{{if not $t.SkipLegacy}} selected{{end}}>Test daily</option><option value="off"{{if $t.SkipLegacy}} selected{{end}}>Do not test</option></select>
           <span class="help">SSL 3.0, TLS 1.0 and 1.1, the weak cipher suite classes for the grade, and the certificates served to the other key type and without SNI. Off for an appliance whose old versions cannot change.</span></div>
         <div class="field"><label class="label" for="rw">Remind warning</label>{{template "remind-select" (dict "Name" "remind_warn_s" "ID" "rw" "Value" $f.RemindW "Default" $d.RemindWarnS "Min" 86400)}}{{template "err" $e.remind_warn_s}}</div>
         <div class="field"><label class="label" for="rc">Remind critical</label>{{template "remind-select" (dict "Name" "remind_crit_s" "ID" "rc" "Value" $f.RemindC "Default" $d.RemindCritS "Min" 3600)}}{{template "err" $e.remind_crit_s}}</div>
-        <div class="field"><label class="label" for="renewalpct">Renewal point, % of lifetime</label><input id="renewalpct" name="renewal_pct" class="input mono{{if $e.renewal_pct}} invalid{{end}}" value="{{$f.RenewalPt}}" inputmode="numeric" placeholder="{{renewalPoint}}">{{template "err" $e.renewal_pct}}
+        <div class="field tls-only"><label class="label" for="renewalpct">Renewal point, % of lifetime</label><input id="renewalpct" name="renewal_pct" class="input mono{{if $e.renewal_pct}} invalid{{end}}" value="{{$f.RenewalPt}}" inputmode="numeric" placeholder="{{renewalPoint}}">{{template "err" $e.renewal_pct}}
           <span class="help">Renewal managed only: past this share of its lifetime, a certificate still served is reported as renewal overdue. 50 to 95.</span></div>
       </div>
     </details>
@@ -277,7 +334,7 @@
     <div class="field"><label class="label" for="notes">Notes</label><textarea id="notes" name="notes" class="input" rows="3" maxlength="4000" placeholder="Owner, ticket number, renewal procedure">{{$t.Notes}}</textarea>{{template "err" $e.notes}}</div>
 {{end}}
 
-{{define "proto-label"}}{{if eq (print .) "tls"}}tls, implicit{{else if eq (print .) "smtp"}}smtp STARTTLS{{else if eq (print .) "imap"}}imap STARTTLS{{else if eq (print .) "pop3"}}pop3 STLS{{else if eq (print .) "ftp"}}ftp AUTH TLS{{else}}{{.}} SSLRequest{{end}}{{end}}
+{{define "proto-label"}}{{if eq (print .) "tls"}}tls, implicit{{else if eq (print .) "ssh"}}ssh, host keys{{else if eq (print .) "smtp"}}smtp STARTTLS{{else if eq (print .) "imap"}}imap STARTTLS{{else if eq (print .) "pop3"}}pop3 STLS{{else if eq (print .) "ftp"}}ftp AUTH TLS{{else}}{{.}} SSLRequest{{end}}{{end}}
 
 {{define "remind-select"}}
 <select id="{{.ID}}" name="{{.Name}}" class="input">

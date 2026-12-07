@@ -2,14 +2,22 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjoerd305/tlswatch/internal/check"
+	"github.com/sjoerd305/tlswatch/internal/probe"
 )
 
 // A scan finds the endpoint, checks it as tlswatch check does, prints a
@@ -82,7 +90,7 @@ func TestScanFindsNothing(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	page, _ := os.ReadFile(base + ".html")
-	if !strings.Contains(out.String(), "No TLS endpoints found") || !strings.Contains(string(page), "No TLS endpoints found") {
+	if !strings.Contains(out.String(), "No endpoints found") || !strings.Contains(string(page), "No endpoints found") {
 		t.Fatalf("summary %q", out.String())
 	}
 }
@@ -92,6 +100,57 @@ func TestScanUsageErrors(t *testing.T) {
 		var out, errOut bytes.Buffer
 		if code := scanCmd(args, &out, &errOut); code != 2 || out.Len() != 0 || errOut.Len() == 0 {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
+		}
+	}
+}
+
+// An SSH server the scan finds is checked as check -protocol ssh checks
+// one and reported under ssh_endpoints, apart from the TLS endpoints, and
+// next to them in the summary, the CSV and the HTML.
+func TestScanReportsSSH(t *testing.T) {
+	algs := cliModern
+	algs.Ciphers = append(slices.Clone(algs.Ciphers), "aes128-cbc")
+	stubSSH(t, probe.SSHResult{Host: "10.0.0.9", Port: 2222, Addresses: []probe.SSHAddress{{IP: "10.0.0.9", OK: true, Banner: "SSH-2.0-OpenSSH_8.0",
+		Algorithms: algs, StrictKex: true, HostKeys: []probe.SSHHostKey{cliEdA}, KeysChecked: true}}})
+	scan := func(context.Context, probe.ScanRequest) (probe.ScanResult, error) {
+		return probe.ScanResult{Probed: 1, Hits: []probe.ScanHit{{IP: "10.0.0.9", Port: 2222, Protocol: probe.SSH, Software: "SSH-2.0-OpenSSH_8.0"}}}, nil
+	}
+	run := scanRun{prefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.9/32")}, addrs: []netip.Addr{netip.MustParseAddr("10.0.0.9")}, ports: []int{2222},
+		rate: 50, timeout: time.Second, configTest: true, warn: 30, crit: 7, workers: 2}
+	rep, code, err := runScan(context.Background(), run, io.Discard, scan, nil, nil)
+	if err != nil || code != 1 || rep.Status != "warning" {
+		t.Fatalf("exit %d %s: %v", code, rep.Status, err)
+	}
+	if len(rep.Endpoints) != 0 || len(rep.SSHEndpoints) != 1 {
+		t.Fatalf("report: %+v", rep)
+	}
+	e := rep.SSHEndpoints[0]
+	if e.Target != "10.0.0.9:2222" || e.Grade != "C" || len(e.Findings) != 1 || e.Findings[0].Kind != string(check.DisallowedAlgorithm) || e.Addresses[0].Software != "SSH-2.0-OpenSSH_8.0" {
+		t.Fatalf("ssh endpoint: %+v", e)
+	}
+	var out bytes.Buffer
+	printScanSummary(&out, rep, time.Now())
+	if !strings.Contains(out.String(), "10.0.0.9:2222 ssh") || !strings.Contains(out.String(), "SSH-2.0-OpenSSH_8.0") || !strings.Contains(out.String(), "0 TLS endpoints and 1 SSH server: 0 critical, 1 warning") {
+		t.Fatalf("summary:\n%s", out.String())
+	}
+	base := filepath.Join(t.TempDir(), "ssh")
+	if _, err := writeScanReport(rep, base, []string{"json", "csv", "html"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(base + ".json")
+	if !strings.Contains(string(b), `"ssh_endpoints": [`) || !strings.Contains(string(b), `"endpoints": []`) || !strings.Contains(string(b), `"disallowed_offered": [`) {
+		t.Fatalf("json:\n%s", b)
+	}
+	f, _ := os.Open(base + ".csv")
+	rows, err := csv.NewReader(f).ReadAll()
+	f.Close()
+	if err != nil || len(rows) != 2 || rows[0][14] != "software" || rows[1][2] != "ssh" || rows[1][5] != "C" || rows[1][14] != "SSH-2.0-OpenSSH_8.0" {
+		t.Fatalf("csv: %v %q", err, rows)
+	}
+	page, _ := os.ReadFile(base + ".html")
+	for _, want := range []string{`<span class="tag">ssh</span>`, "SSH-2.0-OpenSSH_8.0", "1 of them SSH", "Disallowed algorithm"} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("html lacks %q", want)
 		}
 	}
 }

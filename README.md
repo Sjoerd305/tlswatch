@@ -1,6 +1,6 @@
 # tlswatch
 
-tlswatch watches the TLS certificates that are actually served on your hostnames and IP addresses. It checks expiry, the chain of trust, the hostname and signature strength, notices when a certificate changes or a server still accepts TLS 1.0, and alerts by e-mail, Telegram, Slack (or Mattermost and Rocket.Chat), Discord, ntfy or a webhook before something expires. It is one self-hosted Go binary with a web UI and a SQLite file; nothing else to run.
+tlswatch watches the TLS certificates that are actually served on your hostnames and IP addresses. It checks expiry, the chain of trust, the hostname and signature strength, notices when a certificate changes or a server still accepts TLS 1.0, can watch the host keys and algorithms of SSH servers too, and alerts by e-mail, Telegram, Slack (or Mattermost and Rocket.Chat), Discord, ntfy or a webhook before something expires. It is one self-hosted Go binary with a web UI and a SQLite file; nothing else to run.
 
 **[Try the live demo](https://demo.tlswatch.nl/)**: read-only, no sign-in, watching public endpoints, including the badssl.com hosts that are broken on purpose. Website: [tlswatch.nl](https://tlswatch.nl/).
 
@@ -11,6 +11,7 @@ tlswatch watches the TLS certificates that are actually served on your hostnames
 
 - Any port, implicit TLS or STARTTLS (SMTP, IMAP, POP3, FTP, PostgreSQL).
 - Every address behind a name is probed, so the one stale node behind a load balancer is caught.
+- SSH servers too, when you add them: host keys are pinned and a change is reported, and the algorithms a server offers are held against a list of disallowed ones. The probe stops before authentication.
 - System store, private CA bundles, or pinned self-signed certificates.
 - Let's Encrypt and other ACME renewals are recognised and not alerted.
 - A daily test for SSL 3.0 and TLS 1.0 and 1.1, which a server on TLS 1.3 can still accept unnoticed, for export-grade, NULL, anonymous, DES, RC4, 3DES, RSA key exchange and CBC suites, and for the size of the Diffie-Hellman group, summed up in a configuration grade A to F per target with its reasons; switchable per target.
@@ -66,13 +67,13 @@ volumes:
   tlswatch-data:
 ```
 
-Without Docker, from a release binary or this checkout:
+Without Docker, on Linux with systemd, the install script sets tlswatch up as a service, and running it again upgrades:
 
 ```sh
-make build                     # or download a release binary
-./tlswatch serve               # creates ./data/ and a secret key on first start
-open http://127.0.0.1:8080/
+curl -fsSL https://github.com/sjoerd305/tlswatch/releases/latest/download/install.sh | sudo sh
 ```
+
+It puts the binary in `/usr/local/bin`, the data in `/var/lib/tlswatch` and the service in `tlswatch.service`; see [Without Docker](docs/operations.md#without-docker) for the layout, upgrades, uninstalling and the manual steps. To just try it from a release binary or this checkout, `make build && ./tlswatch serve` creates `./data/` and a secret key in the current directory.
 
 The `compose.yaml` in this checkout builds the image from source: `docker compose up --build -d` and open http://127.0.0.1:8081/.
 
@@ -84,6 +85,7 @@ Try an endpoint from the command line first, no server needed:
 tlswatch check portal.example.nl                 # exit code 0 ok, 1 warning, 2 critical
 tlswatch check mail.example.nl:587 -protocol smtp
 tlswatch check 10.0.0.5:443 -servername portal.example.nl -ca-file internal-ca.pem
+tlswatch check bastion.example.nl -protocol ssh -host-keys bastion.keys
 ```
 
 `check` prints JSON, including the old TLS versions and weak cipher suites each address still accepts and the grade that follows (`-no-config-test` skips that test).
@@ -132,7 +134,7 @@ tlswatch backup PATH                 write a consistent copy of the database
 tlswatch healthcheck                 exit 0 when the running server's /healthz is OK
 tlswatch rotate-key                  re-encrypt stored credentials under a new secret key
 tlswatch check HOST[:PORT] [flags]   probe one endpoint, print JSON, exit 0/1/2 by severity
-tlswatch scan RANGE... [flags]       scan ranges, check every TLS endpoint, write HTML, CSV and JSON
+tlswatch scan RANGE... [flags]       scan ranges, check every TLS and SSH endpoint, write HTML, CSV and JSON
 tlswatch node [flags]                run as a probe node inside another network (enrol, uninstall)
 tlswatch version                     print the version
 ```

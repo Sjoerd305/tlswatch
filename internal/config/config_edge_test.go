@@ -203,3 +203,46 @@ func TestServerDiscoveryDefaultsOnForStoredSettings(t *testing.T) {
 		t.Fatalf("stored settings from before: %+v", got.General)
 	}
 }
+
+// The release check is on for settings stored before it existed, a saved
+// "off" stays off, and TLSWATCH_UPDATE_CHECK=false pins it off.
+func TestUpdateCheckSetting(t *testing.T) {
+	ctx := context.Background()
+	st, d := newStore(t)
+	if _, err := d.W.ExecContext(ctx, "INSERT INTO settings(key, value) VALUES(?, ?)", keyGeneral, `{"base_url":"https://old.example.nl"}`); err != nil {
+		t.Fatal(err)
+	}
+	st.Invalidate()
+	got, err := st.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.General.UpdateCheck {
+		t.Fatal("release check off for settings stored before it existed")
+	}
+	g := got.General
+	g.UpdateCheck = false
+	if err := st.SaveGeneral(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Get(ctx); got.General.UpdateCheck {
+		t.Fatal("saved off, loaded on")
+	}
+	g.UpdateCheck = true
+	if err := st.SaveGeneral(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TLSWATCH_UPDATE_CHECK", "false")
+	if err := CheckEnv(); err != nil {
+		t.Fatal(err)
+	}
+	st.Invalidate()
+	got, _ = st.Get(ctx)
+	if got.General.UpdateCheck || !got.Locked("update_check") || got.Env["update_check"] != "TLSWATCH_UPDATE_CHECK" {
+		t.Fatalf("override not applied: %+v %v", got.General, got.Env)
+	}
+	t.Setenv("TLSWATCH_UPDATE_CHECK", "sometimes")
+	if err := CheckEnv(); err == nil || !strings.Contains(err.Error(), "TLSWATCH_UPDATE_CHECK") {
+		t.Fatalf("invalid override: %v", err)
+	}
+}

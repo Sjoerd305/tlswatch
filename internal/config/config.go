@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/db"
 	"github.com/sjoerd305/tlswatch/internal/secret"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
@@ -120,6 +121,10 @@ type General struct {
 	// every target, so a request must carry MetricsToken as a bearer token.
 	Metrics      bool   `json:"metrics"`
 	MetricsToken string `json:"metrics_token"`
+	// UpdateCheck asks GitHub once a day for the newest release, so
+	// Settings › About can say when this one is behind. On by default:
+	// settings stored before it existed load it from DefaultSettings.
+	UpdateCheck bool `json:"update_check"`
 }
 
 // SignIn holds the sign-in settings: Google, a generic OpenID Connect
@@ -220,6 +225,11 @@ type Defaults struct {
 	DigestWeekday  int        `json:"digest_weekday"` // 0 = Sunday
 	DigestHour     int        `json:"digest_hour"`
 	DigestChannels []int64    `json:"digest_channels"` // empty = every SMTP channel
+	// SSHDisallowed is the list of algorithms an SSH target must not
+	// offer, as patterns (check.ValidSSHPattern); a target may carry its
+	// own. Never nil once loaded: an emptied list is stored as empty, so
+	// it does not fall back to the built-in one.
+	SSHDisallowed []string `json:"ssh_disallowed"`
 }
 
 // Nodes holds the settings of Settings › Nodes.
@@ -310,7 +320,7 @@ func (s Settings) OIDCEnabled() bool {
 // DefaultSettings returns the built-in defaults from the specification.
 func DefaultSettings() Settings {
 	return Settings{
-		General: General{ServerDiscovery: true},
+		General: General{ServerDiscovery: true, UpdateCheck: true},
 		Nodes:   Nodes{AutoUpdate: true},
 		CT:      CT{Source: "certspotter", IntervalS: 3600},
 		Defaults: Defaults{
@@ -327,6 +337,7 @@ func DefaultSettings() Settings {
 			RetentionDays: 180,
 			DigestWeekday: 1,
 			DigestHour:    8,
+			SSHDisallowed: slices.Clone(check.DefaultSSHDisallowed),
 		},
 		Env: map[string]string{},
 	}
@@ -374,6 +385,9 @@ func (d Defaults) Validate() error {
 	}
 	if d.DigestWeekday < 0 || d.DigestWeekday > 6 || d.DigestHour < 0 || d.DigestHour > 23 {
 		errs = append(errs, "Digest day or hour out of range")
+	}
+	if msg := check.SSHListError(d.SSHDisallowed); msg != "" {
+		errs = append(errs, msg)
 	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
@@ -756,6 +770,9 @@ func (s *Store) SaveDefaults(ctx context.Context, d Defaults) error {
 	if err := d.Validate(); err != nil {
 		return usererr.Wrap(err)
 	}
+	if d.SSHDisallowed == nil {
+		d.SSHDisallowed = []string{}
+	}
 	return s.save(ctx, keyDefaults, d)
 }
 
@@ -823,6 +840,7 @@ var envVars = []envVar{
 		st.General.MetricsToken = v
 		return nil
 	}},
+	{"update_check", "TLSWATCH_UPDATE_CHECK", boolVar(func(st *Settings) *bool { return &st.General.UpdateCheck })},
 	{"time_zone", "TZ", func(st *Settings, v string) error {
 		if _, err := time.LoadLocation(v); err != nil {
 			return fmt.Errorf("unknown time zone %q", v)

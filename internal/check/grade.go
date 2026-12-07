@@ -32,7 +32,11 @@ const (
 
 // Neutral reports a grade reason that does not lower the grade.
 func Neutral(reason string) bool {
-	return reason == StapledReason || reason == PQYesReason || reason == PQNoReason
+	switch reason {
+	case StapledReason, PQYesReason, PQNoReason, StrictKexYesReason, StrictKexNoReason:
+		return true
+	}
+	return false
 }
 
 // PQ states of a target.
@@ -336,6 +340,13 @@ func (e *evaluation) grade(ok []probe.Address) {
 			e.out.Grade = g.Grade
 		}
 	}
+	e.gradeSummary()
+}
+
+// gradeSummary gives the target the reasons of its lowest-graded addresses
+// and records a changed grade as an event; the TLS and the SSH grade share
+// it.
+func (e *evaluation) gradeSummary() {
 	// The target's reasons: those of its lowest-graded addresses, without
 	// repeats.
 	seen := map[string]bool{}

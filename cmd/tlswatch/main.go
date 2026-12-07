@@ -1,5 +1,6 @@
 // Command tlswatch monitors the TLS certificates served on a list of
-// endpoints and alerts before they expire or when they change.
+// endpoints and alerts before they expire or when they change, and the
+// host keys and algorithms of SSH servers.
 package main
 
 import (
@@ -31,6 +32,7 @@ import (
 	"github.com/sjoerd305/tlswatch/internal/notify"
 	"github.com/sjoerd305/tlswatch/internal/sched"
 	"github.com/sjoerd305/tlswatch/internal/secret"
+	"github.com/sjoerd305/tlswatch/internal/updatecheck"
 	"github.com/sjoerd305/tlswatch/internal/web"
 )
 
@@ -68,7 +70,7 @@ func init() {
 // version changing, so the browser must not cache them for good.
 func devAssets() bool { return version == "dev" || strings.HasSuffix(version, "-dirty") }
 
-const usage = `tlswatch monitors the TLS certificates served on your endpoints.
+const usage = `tlswatch monitors the TLS certificates served on your endpoints, and SSH host keys.
 
 Usage:
   tlswatch serve                       run the web UI, scheduler and alerting
@@ -79,7 +81,7 @@ Usage:
   tlswatch rotate-key                  re-encrypt stored credentials under a new secret key
                                        (stop the server first)
   tlswatch check HOST[:PORT] [flags]   probe one endpoint, print JSON, exit 0/1/2 by severity
-  tlswatch scan RANGE... [flags]       scan ranges for TLS endpoints, check each, write an
+  tlswatch scan RANGE... [flags]       scan ranges for TLS and SSH endpoints, check each, write an
                                        HTML, CSV and JSON report, exit 0/1/2 by severity
   tlswatch node [flags]                run as a probe node inside another network
                                        (tlswatch node -h for enrol, uninstall and flags)
@@ -312,8 +314,17 @@ func serve(args []string) error {
 		fmt.Fprintf(os.Stderr, "\n  Set up tlswatch: %s\n\n", link)
 	}
 
+	// The release check runs on a real instance only: a demo shows a
+	// fixed data set and contacts nobody on its own account.
+	var updates *updatecheck.Checker
+	if !demoMode {
+		updates = &updatecheck.Checker{Current: version, Log: a.log, Enabled: func(ctx context.Context) bool {
+			st, err := a.settings.Get(ctx)
+			return err == nil && st.General.UpdateCheck
+		}}
+	}
 	srv := &web.Server{Core: a.core, Sched: a.sched, Nodes: a.nodes, Auth: a.auth, Settings: a.settings, Dispatch: a.dispatch, Key: a.key,
-		Log: a.log, Version: version, DevAssets: devAssets(), Listen: a.boot.Listen, Demo: demoMode}
+		Updates: updates, Log: a.log, Version: version, DevAssets: devAssets(), Listen: a.boot.Listen, Demo: demoMode}
 	h, err := srv.Handler()
 	if err != nil {
 		return err
@@ -329,6 +340,10 @@ func serve(args []string) error {
 	go func() { defer bg.Done(); a.sched.Run(ctx) }()
 	go func() { defer bg.Done(); a.dispatch.Run(ctx) }()
 	go func() { defer bg.Done(); a.nodes.Run(ctx) }()
+	if updates != nil {
+		bg.Add(1)
+		go func() { defer bg.Done(); updates.Run(ctx) }()
+	}
 	a.log.Info("tlswatch listening", "addr", ln.Addr().String(), "version", version, "db", a.boot.DBPath)
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()

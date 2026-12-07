@@ -1,6 +1,6 @@
 {{define "content"}}{{$p := .}}{{$d := .Data}}
 <div class="crumbs"><a href="/targets">Targets</a><span>/</span><span>Discover</span></div>
-<div class="page-head"><div><h1>Discover</h1><span class="summary">Scan address ranges for TLS endpoints, {{if $d.Server}}from this server or {{end}}from a node inside the network. A scan finds; nothing is monitored until you add it.</span></div></div>
+<div class="page-head"><div><h1>Discover</h1><span class="summary">Scan address ranges for TLS endpoints and SSH servers, {{if $d.Server}}from this server or {{end}}from a node inside the network. A scan finds; nothing is monitored until you add it.</span></div></div>
 {{- if $d.Error}}<div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>{{$d.Error}}</div></div>{{end}}
 <form class="card form" method="post" action="/targets/discover" novalidate>
   {{template "csrf" $p.CSRF}}
@@ -10,7 +10,7 @@
     <span class="help">CIDRs or single addresses, at most 4,096 addresses (a /20) per scan. {{if $d.Public}}Public ranges are allowed by Settings › General.{{else}}Private ranges only (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7){{if $p.Can "settings.manage"}}; public ones need <a href="/settings/general">Settings › General</a>{{end}}.{{end}} A node's own allowlist applies on top.</span></div>
   <div class="fgrid c3">
     <div class="field"><label class="label" for="ports">Ports</label><input id="ports" name="ports" class="input mono" value="{{$d.In.Ports}}" placeholder="443, 8443, 636, 993, 995, 465, 587, 5061">
-      <span class="help">At most 16. STARTTLS on 25 and 587, TLS from the first byte on the others.</span></div>
+      <span class="help">At most 16. SSH on 22, STARTTLS on 25 and 587, TLS from the first byte on the others; an SSH server is found on any port.</span></div>
     <div class="field"><label class="label" for="rate">Rate, connects per second</label><input id="rate" name="rate" class="input mono" value="{{$d.Rate}}" inputmode="numeric" placeholder="50">
       <span class="help">1 to 200; low on purpose, so a scan does not trip an intrusion alarm.</span></div>
     <div class="field"><label class="label" for="node">Probe from</label>

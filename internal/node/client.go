@@ -62,6 +62,8 @@ type Client struct {
 	// Probe and Scan are replaceable in tests.
 	Probe func(context.Context, probe.Request) probe.Result
 	Scan  func(context.Context, probe.ScanRequest) (probe.ScanResult, error)
+	// ProbeSSH is replaceable in tests.
+	ProbeSSH func(context.Context, probe.Request) probe.SSHResult
 
 	cred    string
 	gzip    atomic.Bool // the server accepts gzipped bodies (Accept-Encoding on its last poll answer)
@@ -292,6 +294,10 @@ func (c *Client) Run(ctx context.Context) error {
 				if j.CRL != nil {
 					c.startCRL(jobCtx, j)
 				}
+			case KindSSH:
+				if j.SSH != nil {
+					c.startSSH(jobCtx, j)
+				}
 			case KindCancel:
 				c.mu.Lock()
 				if cancel, ok := c.cancels[j.Cancel]; ok {
@@ -446,6 +452,46 @@ func (c *Client) start(ctx context.Context, j Job) {
 		c.Log.Info("probed", "job", j.ID, "endpoint", endpoint(req), "addresses", len(r.Addresses), "answered", ok,
 			"dns_error", r.DNSError, "ms", r.Duration.Milliseconds())
 		c.deliver(j.ID, Result{Probe: EncodeResult(r)})
+	}()
+}
+
+// startSSH runs the probe of an SSH target in the background, bounded by
+// the node's allowlist and its local-address switch as a TLS probe is.
+func (c *Client) startSSH(ctx context.Context, j Job) {
+	jctx, cancel := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.cancels[j.ID] = cancel
+	c.mu.Unlock()
+	c.running.Add(1)
+	go func() {
+		defer c.running.Done()
+		defer func() {
+			cancel()
+			c.mu.Lock()
+			delete(c.cancels, j.ID)
+			c.mu.Unlock()
+		}()
+		req := j.SSH.Request()
+		req.AllowLocal = req.AllowLocal && c.AllowLocal
+		req.Allow = c.allow
+		pf := probe.ProbeSSH
+		if c.ProbeSSH != nil {
+			pf = c.ProbeSSH
+		}
+		r := pf(jctx, req)
+		if jctx.Err() != nil {
+			c.Log.Info("job cancelled", "job", j.ID, "endpoint", endpoint(req))
+			return
+		}
+		ok := 0
+		for _, a := range r.Addresses {
+			if a.OK {
+				ok++
+			}
+		}
+		c.Log.Info("probed", "job", j.ID, "endpoint", endpoint(req), "protocol", "ssh", "addresses", len(r.Addresses), "answered", ok,
+			"dns_error", r.DNSError, "ms", r.Duration.Milliseconds())
+		c.deliver(j.ID, Result{SSH: EncodeSSHResult(r)})
 	}()
 }
 

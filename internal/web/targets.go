@@ -402,6 +402,11 @@ type targetDetail struct {
 	DistrustSev string
 	// Revocation is the current leaf's CRL and stapling status.
 	Revocation core.Revocation
+	// SSHOffending lists the algorithms an SSH target offers that its
+	// list disallows; SSHPinDiffers says its served keys are not the
+	// pinned ones.
+	SSHOffending  []string
+	SSHPinDiffers bool
 }
 
 func (s *Server) targetDetail(w http.ResponseWriter, r *http.Request) {
@@ -430,18 +435,22 @@ func (s *Server) loadTargetDetail(ctx context.Context, t core.Target, st config.
 	if d.Last, err = s.Core.LastCheck(ctx, t.ID); err != nil {
 		return d, err
 	}
-	for _, o := range d.Last {
-		if o.LeafFP == t.CurrentFP && len(o.Chain) > 0 {
-			d.Chain, d.ChainOK, d.ChainNote = s.Core.Chain(ctx, o), o.Verified, o.VerifyError
-			break
+	if !t.IsSSH() {
+		for _, o := range d.Last {
+			if o.LeafFP == t.CurrentFP && len(o.Chain) > 0 {
+				d.Chain, d.ChainOK, d.ChainNote = s.Core.Chain(ctx, o), o.Verified, o.VerifyError
+				break
+			}
+		}
+		if d.Revocation, err = s.Core.TargetRevocation(ctx, t, d.Last); err != nil {
+			return d, err
+		}
+		if d.History, err = s.Core.History(ctx, t); err != nil {
+			return d, err
 		}
 	}
-	if d.Revocation, err = s.Core.TargetRevocation(ctx, t, d.Last); err != nil {
-		return d, err
-	}
-	if d.History, err = s.Core.History(ctx, t); err != nil {
-		return d, err
-	}
+	d.SSHOffending = t.SSHOffending(st.Defaults)
+	d.SSHPinDiffers = t.IsSSH() && len(t.SSHPinned) > 0 && len(t.SSHKeys) > 0 && check.SSHKeySetID(t.SSHPinned) != check.SSHKeySetID(t.SSHKeys)
 	if d.Findings, d.OpenMain, err = s.targetFindings(ctx, t.ID); err != nil {
 		return d, err
 	}
@@ -456,8 +465,10 @@ func (s *Server) loadTargetDetail(ctx context.Context, t core.Target, st config.
 	if d.Alerts, err = s.Core.Alerts(ctx, 0, t.ID, 8); err != nil {
 		return d, err
 	}
-	if d.AlsoOn, err = s.alsoServedOn(ctx, t); err != nil {
-		return d, err
+	if !t.IsSSH() {
+		if d.AlsoOn, err = s.alsoServedOn(ctx, t); err != nil {
+			return d, err
+		}
 	}
 	chans, err := s.Core.Channels.List(ctx)
 	if err != nil {
@@ -551,6 +562,11 @@ type targetForm struct {
 	RemindC   string
 	TagsText  string
 	Pin       string // the pinned certificate field, as shown or entered
+	// For an SSH target: the pinned host keys field, one fingerprint per
+	// line, whether the target has its own disallowed list, and that list.
+	SSHPin    string
+	SSHOwn    bool
+	SSH       sshListForm
 	Result    *testResult
 	Protocols []probe.Protocol
 	Nodes     []core.Node // confirmed nodes, for "Probe from"
@@ -595,7 +611,11 @@ func formFromTarget(t core.Target) targetForm {
 	f := targetForm{T: t, Warn: itoaPtr(t.WarnDays), Crit: itoaPtr(t.CritDays), WarnPct: itoaPtr(t.WarnPct), CritPct: itoaPtr(t.CritPct),
 		RenewalPt: itoaPtr(t.RenewalPct), Interval: itoaPtr(t.IntervalS),
 		Timeout: itoaPtr(t.TimeoutS), Retries: itoaPtr(t.Retries), Debounce: itoaPtr(t.Debounce),
-		RemindW: itoaPtr(t.RemindWarnS), RemindC: itoaPtr(t.RemindCritS), TagsText: strings.Join(t.Tags, ", "), Pin: t.PinnedFP}
+		RemindW: itoaPtr(t.RemindWarnS), RemindC: itoaPtr(t.RemindCritS), TagsText: strings.Join(t.Tags, ", "), Pin: t.PinnedFP,
+		SSHPin: sshPinText(t.SSHPinned)}
+	if t.SSHDisallowed != nil {
+		f.SSHOwn, f.SSH = true, sshListFormOf(*t.SSHDisallowed)
+	}
 	switch {
 	case !t.RenewalSet:
 		f.Renewal = "auto"
@@ -605,6 +625,13 @@ func formFromTarget(t core.Target) targetForm {
 		f.Renewal = "manual"
 	}
 	return f
+}
+
+// sshPinText is the pinned host keys as the form shows them: one per line,
+// the fingerprint followed by the key type as ssh-keygen -l prints it, so
+// the text reads back as the same pin.
+func sshPinText(keys []check.SSHKey) string {
+	return strings.Join(core.SSHPinLines(keys), "\n")
 }
 
 func (s *Server) targetNew(w http.ResponseWriter, r *http.Request) {
@@ -650,6 +677,10 @@ func duplicateTarget(t core.Target) core.Target {
 		RemindWarnS: t.RemindWarnS, RemindCritS: t.RemindCritS,
 		AllAddresses: t.AllAddresses, SkipLegacy: t.SkipLegacy, AllChannels: t.AllChannels,
 		ChannelIDs: slices.Clone(t.ChannelIDs), Tags: slices.Clone(t.Tags), Notes: t.Notes, Enabled: true,
+	}
+	if t.SSHDisallowed != nil {
+		list := slices.Clone(*t.SSHDisallowed)
+		n.SSHDisallowed = &list
 	}
 	if t.ServerName != "" && !strings.EqualFold(strings.TrimSuffix(t.ServerName, "."), strings.TrimSuffix(t.Host, ".")) {
 		n.ServerName = t.ServerName
@@ -726,6 +757,28 @@ func readTargetForm(v url.Values, existing *core.Target) targetForm {
 			f.Errors["pin"] = err.Error()
 		} else if fp != t.PinnedFP {
 			t.SetPin = &fp
+		}
+	}
+	// The host key fields of an SSH target, on the target form only. The
+	// pinned keys work as the pinned certificate does: the shown value
+	// left as it is changes nothing, another set is pinned by hand, and an
+	// emptied field clears the pin.
+	if t.Protocol == probe.SSH {
+		if raw, ok := v["ssh_pin"]; ok {
+			f.SSHPin = strings.TrimSpace(strings.ReplaceAll(raw[0], "\r\n", "\n"))
+			if keys, err := core.ParseSSHPin(f.SSHPin); err != nil {
+				f.Errors["ssh_pin"] = err.Error()
+			} else if check.SSHKeySetID(keys) != check.SSHKeySetID(t.SSHPinned) || len(keys) != len(t.SSHPinned) {
+				t.SetSSHPin = &keys
+			}
+		}
+		if _, ok := v["ssh_disallowed_mode"]; ok {
+			var list []string
+			f.SSH, list = parseSSHListForm(v)
+			t.SSHDisallowed = nil
+			if f.SSHOwn = v.Get("ssh_disallowed_mode") == "own"; f.SSHOwn {
+				t.SSHDisallowed = &list
+			}
 		}
 	}
 	f.Renewal = v.Get("renewal")
@@ -862,7 +915,17 @@ func (s *Server) targetSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func targetAuditDetails(t core.Target) string {
-	parts := []string{"name=" + t.Name, "protocol=" + string(t.Protocol), "trust=" + string(t.Trust)}
+	parts := []string{"name=" + t.Name, "protocol=" + string(t.Protocol)}
+	if t.IsSSH() {
+		if t.SSHDisallowed != nil {
+			parts = append(parts, fmt.Sprintf("ssh_disallowed=own(%d)", len(*t.SSHDisallowed)))
+		}
+		if t.SetSSHPin != nil {
+			parts = append(parts, fmt.Sprintf("ssh_pin=set(%d)", len(*t.SetSSHPin)))
+		}
+	} else {
+		parts = append(parts, "trust="+string(t.Trust))
+	}
 	if t.NodeID != 0 {
 		parts = append(parts, fmt.Sprintf("node=%d", t.NodeID))
 	}
@@ -887,6 +950,10 @@ type testResult struct {
 	ChainLen int
 	Trust    string
 	Err      string
+	// SSH and SSHOut hold the result of an SSH target, which has none of
+	// the certificate fields above.
+	SSH    *probe.SSHResult
+	SSHOut check.SSHOutcome
 }
 
 // testProbe probes t without storing anything, for Test without saving.
@@ -894,6 +961,9 @@ func (s *Server) testProbe(ctx context.Context, st config.Settings, t core.Targe
 	req, err := s.Core.ProbeRequest(ctx, t, st)
 	if err != nil {
 		return testResult{Err: err.Error(), Status: core.StatusUnreachable}
+	}
+	if t.IsSSH() {
+		return s.testProbeSSH(ctx, st, t, req)
 	}
 	req.Legacy = !t.SkipLegacy
 	var r probe.Result
@@ -950,6 +1020,45 @@ func (s *Server) testProbe(ctx context.Context, st config.Settings, t core.Targe
 			}
 		}
 	}
+	sort.SliceStable(res.Findings, func(i, j int) bool { return res.Findings[i].Severity.Rank() > res.Findings[j].Severity.Rank() })
+	return res
+}
+
+// testProbeSSH is testProbe for an SSH target: the keys read would be
+// pinned, so they are judged as a first check and against no pin, unless
+// the form sets one.
+func (s *Server) testProbeSSH(ctx context.Context, st config.Settings, t core.Target, req probe.Request) testResult {
+	var r probe.SSHResult
+	if t.NodeID != 0 {
+		pctx, cancel := context.WithTimeout(ctx, node.NewSSHJob(req).Timeout()+node.PollCeiling)
+		defer cancel()
+		var err error
+		if r, err = s.Nodes.ProbeSSH(pctx, t.NodeID, req); err != nil {
+			msg := "The node did not answer: " + err.Error()
+			if errors.Is(err, core.ErrNodeOffline) {
+				msg = "The node is offline, so nothing was probed. Test again once it polls, or choose This server."
+			} else if errors.Is(err, core.ErrNodeNoSSH) {
+				msg = err.Error()
+			}
+			return testResult{Err: msg, Status: core.StatusUnreachable, SSH: &r}
+		}
+	} else {
+		pctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		r = probe.ProbeSSH(pctx, req)
+	}
+	t.ID, t.FailStreak, t.OkStreak, t.DNSFail, t.DNSOk = 0, 0, 0, 0, 0
+	if t.SetSSHPin != nil {
+		t.SSHPinned = *t.SetSSHPin
+	}
+	one := 1
+	t.Debounce = &one
+	o, err := s.Core.EvaluateSSH(ctx, t, r, st)
+	res := testResult{SSH: &r, SSHOut: o, Findings: o.Open}
+	if err != nil {
+		res.Err = err.Error()
+	}
+	res.Status = core.StatusOf(true, true, !o.Answered, o.Answered && o.Error != "", o.Open, nil)
 	sort.SliceStable(res.Findings, func(i, j int) bool { return res.Findings[i].Severity.Rank() > res.Findings[j].Severity.Rank() })
 	return res
 }

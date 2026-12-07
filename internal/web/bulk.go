@@ -280,7 +280,15 @@ func sortLineErrs(errs []string) {
 // bulkFields are the settings the bulk edit form can change, each switched
 // on by a "Change" box; tags and the enabled state are always offered.
 var bulkFields = []string{"node_id", "trust", "renewal", "expected_issuer", "thresholds", "interval_s", "addresses",
-	"probe", "legacy", "reminders", "channels", "notes"}
+	"probe", "legacy", "reminders", "channels", "notes", "ssh_disallowed"}
+
+// bulkCertFields are the settings about certificates, which an SSH target
+// in the selection does not take, and bulkSSHFields those only an SSH
+// target takes.
+var (
+	bulkCertFields = []string{"trust", "renewal", "expected_issuer", "thresholds", "legacy"}
+	bulkSSHFields  = []string{"ssh_disallowed"}
+)
 
 // bulkEditForm is the "Edit targets" form: the selected targets, which
 // settings change and the values they take.
@@ -300,6 +308,15 @@ func (f bulkEditForm) IDs() []int64 {
 		ids = append(ids, t.ID)
 	}
 	return ids
+}
+
+// HasSSH reports whether an SSH target is among the selected, and HasTLS
+// whether a target with a certificate is; the form shows the settings of
+// the kinds selected.
+func (f bulkEditForm) HasSSH() bool { return slices.ContainsFunc(f.Targets, core.Target.IsSSH) }
+
+func (f bulkEditForm) HasTLS() bool {
+	return slices.ContainsFunc(f.Targets, func(t core.Target) bool { return !t.IsSSH() })
 }
 
 // parseIDs reads the selected ids, each once, in order.
@@ -371,6 +388,9 @@ func applyBulk(t *core.Target, f *bulkEditForm, add, remove []string) []string {
 	v, ch := f.T, f.Change
 	var changed []string
 	set := func(key string, apply func()) {
+		if t.IsSSH() && contains(bulkCertFields, key) || !t.IsSSH() && contains(bulkSSHFields, key) {
+			return // a setting this kind of target does not have
+		}
 		if ch[key] {
 			apply()
 			changed = append(changed, key)
@@ -390,6 +410,13 @@ func applyBulk(t *core.Target, f *bulkEditForm, add, remove []string) []string {
 	set("reminders", func() { t.RemindWarnS, t.RemindCritS = v.RemindWarnS, v.RemindCritS })
 	set("channels", func() { t.AllChannels, t.ChannelIDs = v.AllChannels, v.ChannelIDs })
 	set("notes", func() { t.Notes = v.Notes })
+	set("ssh_disallowed", func() {
+		t.SSHDisallowed = nil
+		if v.SSHDisallowed != nil {
+			list := slices.Clone(*v.SSHDisallowed)
+			t.SSHDisallowed = &list
+		}
+	})
 	if len(add) > 0 || len(remove) > 0 {
 		var tags []string
 		for _, g := range t.Tags {
@@ -435,6 +462,13 @@ func (s *Server) bulkEdit(w http.ResponseWriter, r *http.Request) {
 		if contains(bulkFields, c) {
 			f.Change[c] = true
 		}
+	}
+	// The disallowed list as on the target form, which reads it only for
+	// a target with protocol ssh.
+	var list []string
+	f.SSH, list = parseSSHListForm(v)
+	if f.SSHOwn = v.Get("ssh_disallowed_mode") == "own"; f.SSHOwn {
+		f.T.SSHDisallowed = &list
 	}
 	// Only the changed fields can be wrong; a number that failed to parse in
 	// an untouched field is ignored.
@@ -512,6 +546,11 @@ func (s *Server) bulkEdit(w http.ResponseWriter, r *http.Request) {
 				s.Sched.CheckSoon(t.ID)
 			}
 		}
+		// A target that took none of the settings (an SSH target given
+		// only certificate settings, say) is not updated.
+		if len(changed) == 0 {
+			continue
+		}
 		if f.Change["trust"] || f.Change["node_id"] {
 			s.Sched.CheckSoon(t.ID)
 		}
@@ -519,7 +558,11 @@ func (s *Server) bulkEdit(w http.ResponseWriter, r *http.Request) {
 		s.Core.Audit(ctx, u.Email, "target.update", fmt.Sprintf("target %d %s", t.ID, t.HostPort()), "bulk=true changed="+strings.Join(changed, ","))
 	}
 	s.Sched.Reload()
-	s.back(w, r, "/targets", fmt.Sprintf("%d %s updated.", saved, plural(saved, "target", "targets")), "ok")
+	msg := fmt.Sprintf("%d %s updated.", saved, plural(saved, "target", "targets"))
+	if left := len(work) - saved; left > 0 {
+		msg += fmt.Sprintf(" %d %s none of these settings.", left, plural(left, "has", "have"))
+	}
+	s.back(w, r, "/targets", msg, "ok")
 }
 
 // bulkKey maps a form field to the Change box that covers it.

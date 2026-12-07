@@ -2,7 +2,7 @@
 
 How work is done in this repository. Read it before changing anything; `CONTRIBUTING.md` holds the rules for outside contributors, and this file adds the way of working on top of it.
 
-tlswatch is a self-hosted Go binary with a server-rendered web UI that monitors the TLS certificates actually served on a list of endpoints. Module path and image: `github.com/sjoerd305/tlswatch`, `ghcr.io/sjoerd305/tlswatch`.
+tlswatch is a self-hosted Go binary with a server-rendered web UI that monitors the TLS certificates actually served on a list of endpoints, and, as targets with protocol `ssh`, the host keys and algorithms of SSH servers. Module path and image: `github.com/sjoerd305/tlswatch`, `ghcr.io/sjoerd305/tlswatch`.
 
 ## Where things are
 
@@ -56,7 +56,8 @@ Every behaviour change ships as one change containing all of these, not as follo
 - **Ask before starting extra server instances** beyond `make run`.
 - **Release signing key.** Nodes only accept updates signed by the Ed25519 key whose public half is in `internal/node/release.go`. Never commit the private seed (`tmp/` is ignored for this reason) and never change the public key except after a leak: older nodes would stop updating.
 - **Compatibility.** Read "Compatibility from 1.0" in the specification before touching the API, webhook payload, metrics names, CLI output, export format, backups, env vars or the node protocol. Grade rules, the distrust calendar and default thresholds may tighten; stored settings are never changed by a release.
-- **Scope.** "Left out on purpose" in the specification lists what is not wanted (status pages, uptime, SSH, file/keystore certificates). Do not propose new notification channel kinds unprompted.
+- **Scope.** "Left out on purpose" in the specification lists what is not wanted (status pages, uptime and login checks, SSH logins, certificates from files, keystores or Kubernetes secrets). SSH host keys and offered algorithms are in (issue #5); SSH beyond that is not. Do not propose new notification channel kinds unprompted.
+- **SSH targets.** The SSH probe never authenticates: it closes the connection before user authentication and sends no user name, and no change may add a login. An SSH target has no certificate, so the certificate inventory, expiry, calendar and CT stay about TLS. The SSH grade has its own rules table and version (`SSHGradeRules` in `internal/check/ssh_grade.go`), separate from the TLS one; the disallowed-list checkboxes come from the same families, and a test keeps the two in step. Discovery does not scan port 22 by default.
 
 ## Writing style
 
