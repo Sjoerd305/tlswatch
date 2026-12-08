@@ -177,7 +177,9 @@ func TestDiscoverSchedule(t *testing.T) {
 	}
 
 	page := hs.do(authz.Operator, "GET", "/targets/discover", nil, false).Body.String()
-	for _, want := range []string{`href="/targets/discover/schedules/1"`, "Office", "daily at 03:00", "Scheduled scans"} {
+	// The Ports field shows the ports an empty one stands for.
+	defaults := strings.ReplaceAll(strings.Trim(fmt.Sprint(probe.DefaultScanPorts), "[]"), " ", ", ")
+	for _, want := range []string{`placeholder="` + defaults + `"`, `href="/targets/discover/schedules/1"`, "Office", "daily at 03:00", "Scheduled scans"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("Discover lacks %q", want)
 		}

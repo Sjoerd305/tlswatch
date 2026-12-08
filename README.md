@@ -90,10 +90,10 @@ tlswatch check bastion.example.nl -protocol ssh -host-keys bastion.keys
 
 `check` prints JSON, including the old TLS versions and weak cipher suites each address still accepts and the grade that follows (`-no-config-test` skips that test).
 
-Or a whole network: `scan` finds every TLS endpoint in a range, checks each one the same way and writes a report, an HTML page in the style of the UI plus CSV and JSON, still without a server:
+Or a whole network: `scan` finds every TLS endpoint and SSH server in a range, checks each one the same way and writes a report, an HTML page in the style of the UI plus CSV and JSON, still without a server:
 
 ```sh
-tlswatch scan 10.20.0.0/24                       # ports 443, 8443, 636, 993, 995, 465, 587, 5061
+tlswatch scan 10.20.0.0/24                       # ports 443, 8443, 636, 993, 995, 465, 587, 5061, 22
 tlswatch scan 10.20.0.0/24 192.168.10.5 -ports 443,8443 -ca-file internal-ca.pem -o intake
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" ghcr.io/sjoerd305/tlswatch:latest scan 10.20.0.0/24 -o /out/scan
 ```

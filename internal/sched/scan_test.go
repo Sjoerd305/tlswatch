@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func TestScanRangesAndPorts(t *testing.T) {
 			t.Errorf("%q public=%v local=%v: %v", tc.in, tc.public, tc.local, err)
 		}
 	}
-	if p, err := core.ParseScanPorts(""); err != nil || len(p) != len(probe.DefaultScanPorts) {
+	if p, err := core.ParseScanPorts(""); err != nil || !slices.Equal(p, probe.DefaultScanPorts) || !slices.Contains(p, 22) {
 		t.Fatalf("default ports: %v %v", p, err)
 	}
 	if _, err := core.ParseScanPorts("443, 70000"); err == nil {
