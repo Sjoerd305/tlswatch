@@ -165,6 +165,7 @@ var protected = []route{
 	{"POST", "/targets/discover", authz.EditTargets},
 	{"GET", "/scans/1", authz.EditTargets},
 	{"POST", "/scans/1/add", authz.EditTargets},
+	{"POST", "/scans/1/stop", authz.EditTargets},
 	{"POST", "/targets/bulk-add", authz.EditTargets},
 	{"POST", "/targets/bulk", authz.EditTargets},
 	{"GET", "/targets/bulk-edit?id=1", authz.EditTargets},

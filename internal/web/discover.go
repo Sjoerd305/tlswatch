@@ -342,6 +342,24 @@ func (s *Server) scanPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "targets-scan", &Page{Title: "Scan", Nav: "targets", Data: d, Live: sc.State == core.ScanRunning})
 }
 
+// scanStop stops a running scan; its page then lists what it found.
+func (s *Server) scanStop(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, http.StatusNotFound, "No such scan.")
+		return
+	}
+	if _, err := s.Core.Scan(r.Context(), id); err != nil {
+		s.failErr(w, r, err, "No such scan; scans are kept for 7 days.")
+		return
+	}
+	notice := ""
+	if !s.Sched.StopScan(r.Context(), id, user(r).Email) {
+		notice = "The scan had already ended."
+	}
+	s.back(w, r, fmt.Sprintf("/scans/%d", id), notice, "info")
+}
+
 // scanAdd hands the ticked results to Add many: one line per endpoint,
 // with the protocol of its port and, when the first name in the
 // certificate resolves to the address, that name as the server name.

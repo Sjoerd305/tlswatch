@@ -325,3 +325,35 @@ func TestDiscoverNodesOnly(t *testing.T) {
 		t.Fatal("the setting does not show as set by the environment")
 	}
 }
+
+// A running scan has a Stop button; after it the page says who stopped the
+// scan and has no button, and stopping again changes nothing.
+func TestStopScan(t *testing.T) {
+	hs := newHarness(t)
+	hs.srv.Sched.Scan = func(ctx context.Context, _ probe.ScanRequest) (probe.ScanResult, error) {
+		<-ctx.Done()
+		return probe.ScanResult{}, ctx.Err()
+	}
+	if rec := hs.do(authz.Operator, "POST", "/targets/discover", url.Values{"ranges": {"10.0.0.0/16"}}, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	const button = `action="/scans/1/stop"`
+	if page := hs.do(authz.Operator, "GET", "/scans/1", nil, false).Body.String(); !strings.Contains(page, button) {
+		t.Fatal("a running scan has no Stop button")
+	}
+	for range 2 {
+		if rec := hs.do(authz.Operator, "POST", "/scans/1/stop", nil, true); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/scans/1" {
+			t.Fatalf("stop: %d %s", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	page := hs.do(authz.Operator, "GET", "/scans/1", nil, false).Body.String()
+	if strings.Contains(page, button) || !strings.Contains(page, "The scan was stopped by ") || strings.Contains(page, "No endpoints found") {
+		t.Fatal("the page does not show the scan as stopped")
+	}
+	if list := hs.do(authz.Operator, "GET", "/targets/discover", nil, false).Body.String(); !strings.Contains(list, ">stopped · 0%</span>") {
+		t.Fatal("recent scans do not show the scan as stopped")
+	}
+	if rec := hs.do(authz.Operator, "POST", "/scans/99/stop", nil, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown scan: %d", rec.Code)
+	}
+}

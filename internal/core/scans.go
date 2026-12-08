@@ -23,6 +23,7 @@ const (
 	ScanRunning = "running"
 	ScanDone    = "done"
 	ScanFailed  = "failed"
+	ScanStopped = "stopped" // by an operator; Error says who
 )
 
 // ScanKeep is how long a scan and its results are kept. They are a list to
@@ -151,7 +152,7 @@ func ParseScanRanges(s string, public, local bool) ([]netip.Prefix, []netip.Addr
 	}
 	addrs := probe.ScanAddresses(out)
 	if len(addrs) > probe.MaxScanAddresses {
-		return nil, nil, usererr.New(fmt.Sprintf("A scan covers at most %d addresses, a /20; split the ranges over several scans", probe.MaxScanAddresses))
+		return nil, nil, usererr.New("A scan covers at most 65,536 addresses, a /16; split the ranges over several scans")
 	}
 	return out, addrs, nil
 }
@@ -368,6 +369,13 @@ func (s *Service) FinishScan(ctx context.Context, id int64, failure string) erro
 		state = ScanFailed
 	}
 	_, err := s.DB.W.ExecContext(ctx, "UPDATE scans SET state = ?, error = ?, finished_at = ? WHERE id = ?", state, Clip(failure, TextMax), s.now().Unix(), id)
+	return err
+}
+
+// FinishStoppedScan ends a scan that user stopped; what it found so far
+// stays.
+func (s *Service) FinishStoppedScan(ctx context.Context, id int64, user string) error {
+	_, err := s.DB.W.ExecContext(ctx, "UPDATE scans SET state = ?, error = ?, finished_at = ? WHERE id = ?", ScanStopped, Clip("stopped by "+user, TextMax), s.now().Unix(), id)
 	return err
 }
 
