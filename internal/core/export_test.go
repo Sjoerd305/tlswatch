@@ -216,51 +216,6 @@ func TestImportScheduleNeedsNodeWhenServerScansOff(t *testing.T) {
 	}
 }
 
-// A schedule without ports in the file has the ports the defaults were
-// before 22 joined them: an older export still matches its schedule, and a
-// schedule with today's defaults is exported with its ports.
-func TestScheduleExportKeepsEarlierPorts(t *testing.T) {
-	e := newEnv(t)
-	for _, in := range []ScanScheduleInput{
-		{Name: "Earlier", Ranges: "10.0.0.0/29", Ports: "443, 8443, 636, 993, 995, 465, 587, 5061"},
-		{Name: "Current", Ranges: "10.0.1.0/29"},
-	} {
-		in.Every, in.Enabled = ScheduleDaily, true
-		if _, err := e.svc.SaveScanSchedule(e.ctx, 0, in, "test"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	doc, err := e.svc.Export(e.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := string(doc); strings.Count(text, "ports:") != 1 || !strings.Contains(text, "ports: [443, 8443, 636, 993, 995, 465, 587, 5061, 22]") {
-		t.Errorf("export:\n%s", text)
-	}
-	older := "version: 1\ndiscovery:\n  - name: Earlier\n    ranges: [10.0.0.0/29]\n    every: day\n    hour: 0\n"
-	for _, tc := range []struct {
-		doc       string
-		unchanged int
-	}{{string(doc), 2}, {older, 1}} {
-		plan, err := e.svc.PlanImport(e.ctx, []byte(tc.doc))
-		if err != nil {
-			t.Fatal(err)
-		}
-		n := 0
-		for _, c := range plan.Changes {
-			switch c.Op {
-			case ImportUnchanged:
-				n++
-			case ImportAdded, ImportChanged:
-				t.Errorf("%s: %s", c.Label, c.Op)
-			}
-		}
-		if n != tc.unchanged {
-			t.Errorf("%d schedules unchanged, want %d", n, tc.unchanged)
-		}
-	}
-}
-
 // Nodes may share a name; an import naming one that two confirmed nodes
 // share is refused instead of putting the targets on either of them. A
 // pending node of the same name does not make it ambiguous.

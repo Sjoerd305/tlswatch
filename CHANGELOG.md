@@ -4,7 +4,7 @@ Newest first, one line per change.
 
 ## Unreleased
 
-- Discovery looks for SSH servers by default: port 22 is now among the ports a scan tries when Ports is left empty, under Targets › Discover, in `POST /api/v2/discovery/schedules` without `ports` and in `tlswatch scan` without `-ports`, so SSH servers are found without adding the port by hand. SSH servers log the connection and fail2ban or intrusion detection may react to a sweep on port 22; exempt the address you scan from, or fill in the ports without 22. Scheduled scans made earlier keep the ports they were saved with; add `22` on the schedule's page to include SSH. In an export, a schedule without `ports` still means the eight earlier ports, so an older file imports unchanged. Asked for in issue #14.
+- Discovery looks for SSH servers by default: port 22 is now among the ports a scan tries when Ports is left empty, under Targets › Discover, in `POST /api/v2/discovery/schedules` without `ports` and in `tlswatch scan` without `-ports`, so SSH servers are found without adding the port by hand. SSH servers log the connection and fail2ban or intrusion detection may react to a sweep on port 22; exempt the address you scan from, or fill in the ports without 22. Scheduled scans made earlier keep the ports they were saved with; add `22` on the schedule's page to include SSH. An export from before this change leaves `ports` out of a schedule with the earlier defaults, and importing it now adds a schedule that includes port 22 next to the existing one; make a new export after upgrading. Asked for in issue #14.
 
 ## 0.2.0 - 2026-12-07
 

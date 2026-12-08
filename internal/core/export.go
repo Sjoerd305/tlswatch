@@ -265,16 +265,10 @@ func domainRecord(d Domain, r exportRefs) DomainRecord {
 	return rec
 }
 
-// exportScanPorts are the ports of a schedule whose record has none. They
-// are part of the file format, not a default: they stay what they were when
-// version 1 was made, whatever probe.DefaultScanPorts becomes, so a file
-// from before such a change still describes the same schedule.
-var exportScanPorts = []int{443, 8443, 636, 993, 995, 465, 587, 5061}
-
 // scheduleRecord describes a schedule as the export writes it.
 func scheduleRecord(sc ScanSchedule, r exportRefs) ScheduleRecord {
 	rec := ScheduleRecord{Name: sc.Name, Ranges: sc.Ranges, Every: sc.Every, Hour: sc.Hour, Disabled: !sc.Enabled, Node: r.nodes[sc.NodeID]}
-	if !slices.Equal(sc.Ports, exportScanPorts) {
+	if !slices.Equal(sc.Ports, probe.DefaultScanPorts) {
 		rec.Ports = sc.Ports
 	}
 	if sc.Rate != probe.DefaultScanRate {
@@ -299,7 +293,7 @@ func scheduleFromRecord(rec ScheduleRecord, r exportRefs, st config.Settings) (S
 		sc.Ranges = append(sc.Ranges, p.String())
 	}
 	if len(sc.Ports) == 0 {
-		sc.Ports = slices.Clone(exportScanPorts)
+		sc.Ports = slices.Clone(probe.DefaultScanPorts)
 	} else if len(sc.Ports) > probe.MaxScanPorts {
 		errs = append(errs, fmt.Sprintf("at most %d ports", probe.MaxScanPorts))
 	}
