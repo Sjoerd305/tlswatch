@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -355,5 +356,49 @@ func TestStopScan(t *testing.T) {
 	}
 	if rec := hs.do(authz.Operator, "POST", "/scans/99/stop", nil, true); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown scan: %d", rec.Code)
+	}
+}
+
+// The names of many ticked endpoints are looked up a limited number at a
+// time, and every one is looked up.
+func TestScanLinesBoundsLookups(t *testing.T) {
+	results := make([]core.ScanResult, 500)
+	for i := range results {
+		results[i] = core.ScanResult{Address: "10.0.0.1", Port: 443, Protocol: probe.TLS, SubjectCN: fmt.Sprintf("h%d.example.nl", i)}
+	}
+	var now, most atomic.Int64
+	lines := scanLines(context.Background(), results, func(context.Context, string) ([]string, error) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(time.Millisecond)
+		return []string{"10.0.0.1"}, nil
+	})
+	if m := most.Load(); m > lookupsAtOnce || m < 2 {
+		t.Errorf("%d lookups at once, want at most %d", m, lookupsAtOnce)
+	}
+	for i, l := range lines {
+		if want := fmt.Sprintf("sni=h%d.example.nl", i); !strings.Contains(l, want) {
+			t.Fatalf("line %d: %q lacks %q", i, l, want)
+		}
+	}
+}
+
+// Once the time for the lookups is up, the endpoints left are listed without
+// a server name.
+func TestScanLinesStopsLookingUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := make([]core.ScanResult, 100)
+	for i := range results {
+		results[i] = core.ScanResult{Address: "10.0.0.1", Port: 443, Protocol: probe.TLS, SubjectCN: "a.example.nl"}
+	}
+	lines := scanLines(ctx, results, func(context.Context, string) ([]string, error) {
+		t.Error("looked up after the end")
+		return nil, nil
+	})
+	if len(lines) != 100 || lines[99] != "10.0.0.1:443" {
+		t.Fatalf("lines: %d, last %q", len(lines), lines[len(lines)-1])
 	}
 }

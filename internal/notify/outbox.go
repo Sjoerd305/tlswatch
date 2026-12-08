@@ -63,7 +63,9 @@ type Dispatcher struct {
 
 	wake chan struct{}
 	once sync.Once
-	mu   sync.Mutex // one flush at a time
+	mu   sync.Mutex              // guards busy and held, and is held while deliveries start
+	busy map[int64]chan struct{} // per channel being delivered to; closed when that ends
+	held bool                    // a restore runs: start no deliveries
 }
 
 func (d *Dispatcher) now() time.Time {
@@ -84,10 +86,13 @@ func (d *Dispatcher) Wake() {
 	}
 }
 
-// Run delivers alerts until ctx ends; a flush under way finishes recording
-// what it sent.
+// Run delivers alerts until ctx ends, then waits for the deliveries under
+// way to record what they sent. It does not wait for them in between, so
+// new alerts go out on the other channels while one hangs.
 func (d *Dispatcher) Run(ctx context.Context) {
 	d.init()
+	var started sync.WaitGroup
+	defer started.Wait()
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
@@ -97,7 +102,7 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		case <-t.C:
 		case <-d.wake:
 		}
-		if err := d.Flush(ctx); err != nil && ctx.Err() == nil {
+		if err := d.start(ctx, &started); err != nil && ctx.Err() == nil {
 			d.Log.Error("alert dispatch", "err", err)
 		}
 	}
@@ -126,18 +131,60 @@ type batchKey struct {
 	solo      int64
 }
 
-// Hold waits for a running flush and keeps the next one from starting until
-// release is called, while a restore replaces the database.
-func (d *Dispatcher) Hold() (release func()) {
+// Hold keeps deliveries from starting until release is called, while a
+// restore replaces the database. It waits for the message each channel is
+// sending, not for the rest of its queue, which stays in the outbox. When
+// ctx ends first, nothing is held.
+func (d *Dispatcher) Hold(ctx context.Context) (release func(), err error) {
 	d.mu.Lock()
-	return d.mu.Unlock
+	d.held = true
+	var under []chan struct{}
+	for _, done := range d.busy {
+		under = append(under, done)
+	}
+	d.mu.Unlock()
+	release = func() {
+		d.mu.Lock()
+		d.held = false
+		d.mu.Unlock()
+		d.Wake()
+	}
+	for _, done := range under {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			release()
+			return nil, ctx.Err()
+		}
+	}
+	return release, nil
 }
 
-// Flush sends every due alert, collapsed per channel; channels are served
-// in parallel so one that is down does not hold up another.
-func (d *Dispatcher) Flush(ctx context.Context) error {
+func (d *Dispatcher) isHeld() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.held
+}
+
+// Flush sends every due alert and waits until that is done, except on the
+// channels that are being delivered to already.
+func (d *Dispatcher) Flush(ctx context.Context) error {
+	var started sync.WaitGroup
+	defer started.Wait()
+	return d.start(ctx, &started)
+}
+
+// start begins sending every due alert, collapsed per channel, and adds
+// the deliveries to started. Channels are served in parallel, and one still
+// busy with an earlier delivery is left for a later start, so one that is
+// down does not hold up another. The lock is held from reading the outbox
+// until the channels are marked busy, so no alert is taken twice.
+func (d *Dispatcher) start(ctx context.Context, started *sync.WaitGroup) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.held {
+		return nil
+	}
 	now := d.now()
 	kinds, err := d.channelKinds(ctx)
 	if err != nil {
@@ -158,6 +205,9 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 			_ = rows.Close()
 			return err
 		}
+		if d.busy[k.channel] != nil {
+			continue
+		}
 		if p.msg.Event == EventDigest || solo(kinds[k.channel]) {
 			k.solo = p.id
 		}
@@ -175,17 +225,30 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	for _, k := range order {
 		byChannel[k.channel] = append(byChannel[k.channel], k)
 	}
-	var wg sync.WaitGroup
+	if d.busy == nil {
+		d.busy = map[int64]chan struct{}{}
+	}
 	for ch, keys := range byChannel {
-		wg.Add(1)
+		done := make(chan struct{})
+		d.busy[ch] = done
+		started.Add(1)
 		go func() {
-			defer wg.Done()
+			defer started.Done()
+			defer func() {
+				d.mu.Lock()
+				delete(d.busy, ch)
+				d.mu.Unlock()
+				close(done)
+			}()
 			for _, k := range keys {
+				// What is left stays pending in the outbox.
+				if ctx.Err() != nil || d.isHeld() {
+					return
+				}
 				d.deliver(ctx, ch, k.delivered, batches[k])
 			}
 		}()
 	}
-	wg.Wait()
 	return nil
 }
 
