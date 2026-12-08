@@ -101,8 +101,11 @@ func TestScanRangesAndPorts(t *testing.T) {
 	}{
 		{"10.0.0.0/24", false, false, true},
 		{"10.0.0.0/20", false, false, true},
-		{"10.0.0.0/19", false, false, false}, // more than 4096
-		{"8.8.8.0/24", false, false, false},  // public
+		{"10.0.0.0/16", false, false, true},
+		{"10.0.0.0/16, 10.1.0.0/30", false, false, true},  // 65,534 and 2: the limit
+		{"10.0.0.0/16, 10.1.0.0/29", false, false, false}, // past it
+		{"10.0.0.0/15", false, false, false},
+		{"8.8.8.0/24", false, false, false}, // public
 		{"8.8.8.0/24", true, false, true},
 		{"127.0.0.0/30", true, false, false}, // loopback
 		{"127.0.0.1", true, true, true},
@@ -166,5 +169,43 @@ func TestScanMovesTheStamp(t *testing.T) {
 	}
 	if _, n, _ := c.Stamp(ctx); n != pending {
 		t.Fatalf("pending %d after the scan, want %d", n, pending)
+	}
+}
+
+// Stopping a scan ends it as stopped, keeps what it found, cuts the node's
+// or the server's chunk short and lets the next scan start.
+func TestStopScan(t *testing.T) {
+	s, c, _ := setup(t, 0)
+	ctx := context.Background()
+	cert := selfSignedCert(t, "app.internal.example")
+	started := make(chan struct{})
+	s.Scan = func(ctx context.Context, req probe.ScanRequest) (probe.ScanResult, error) {
+		close(started)
+		<-ctx.Done()
+		// As probe.Scan does: the last part is handed over after the end.
+		req.Progress(probe.ScanResult{Probed: 5, Hits: []probe.ScanHit{{IP: "10.0.0.5", Port: 443, Protocol: probe.TLS, Chain: []*x509.Certificate{cert}}}})
+		return probe.ScanResult{}, ctx.Err()
+	}
+	sc, addrs, err := c.CreateScan(ctx, core.ScanInput{Ranges: "10.0.0.0/16", Ports: "443"}, "op@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.StartScan(sc, addrs)
+	<-started
+	if !s.StopScan(ctx, sc.ID, "other@example.test") {
+		t.Fatal("the running scan was not stopped")
+	}
+	got, err := c.Scan(ctx, sc.ID)
+	if err != nil || got.State != core.ScanStopped || got.Error != "stopped by other@example.test" || got.Probed != 5 || got.Found != 1 || got.FinishedAt == 0 {
+		t.Fatalf("scan: %v %+v", err, got)
+	}
+	if a, _ := c.AuditLog(ctx, "scan.stop", 5); len(a) != 1 {
+		t.Fatalf("audit: %+v", a)
+	}
+	if s.StopScan(ctx, sc.ID, "other@example.test") {
+		t.Fatal("an ended scan was stopped again")
+	}
+	if _, _, err := c.CreateScan(ctx, core.ScanInput{Ranges: "10.1.0.0/24"}, "op@example.test"); err != nil {
+		t.Fatalf("next scan: %v", err)
 	}
 }

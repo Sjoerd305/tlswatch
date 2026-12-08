@@ -62,7 +62,7 @@
       <div class="field"><label class="label" for="name">Name</label><input id="name" name="name" class="input" value="{{$s.Name}}" maxlength="120" placeholder="Office network"></div>
       <div class="field"><label class="label" for="ranges">Ranges</label>
         <textarea id="ranges" name="ranges" class="input mono" rows="3" required spellcheck="false">{{join $s.Ranges "\n"}}</textarea>
-        <span class="help">CIDRs or single addresses, at most 4,096 addresses per scan. {{if $d.Public}}Public ranges are allowed by Settings › General.{{else}}Private ranges only.{{end}}</span></div>
+        <span class="help">CIDRs or single addresses, at most 65,536 addresses (a /16) per scan. {{if $d.Public}}Public ranges are allowed by Settings › General.{{else}}Private ranges only.{{end}}</span></div>
       <div class="field"><label class="label" for="ports">Ports</label><input id="ports" name="ports" class="input mono" value="{{range $i, $n := $s.Ports}}{{if $i}}, {{end}}{{$n}}{{end}}"></div>
       <div class="field"><label class="label" for="rate">Rate, connects per second</label><input id="rate" name="rate" class="input mono" value="{{$d.Rate}}" inputmode="numeric"></div>
       <div class="field"><label class="label" for="node">Probe from</label>

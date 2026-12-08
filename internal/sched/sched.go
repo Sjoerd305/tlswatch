@@ -98,7 +98,8 @@ type Scheduler struct {
 	// missing channel is logged once, not every minute of the catch-up.
 	digestWarned string
 
-	base context.Context // Run's context: scans end with it
+	base  context.Context        // Run's context: scans end with it
+	scans map[int64]*runningScan // by scan ID
 
 	statMu    sync.Mutex
 	lastLoop  time.Time
@@ -111,6 +112,7 @@ func (s *Scheduler) init() {
 		s.byID = map[int64]*item{}
 		s.inflight = map[int64]chan struct{}{}
 		s.fails = map[int64]int{}
+		s.scans = map[int64]*runningScan{}
 		s.held = map[int64]map[int64]bool{}
 		s.wake = make(chan struct{}, 1)
 		s.reload = make(chan struct{}, 1)

@@ -420,7 +420,7 @@ func (s *Service) scheduleAlerter(tx *sql.Tx, st config.Settings, sc ScanSchedul
 // an endpoint without a target that is not acknowledged opens or keeps an
 // unknown_endpoint finding; one that a target now covers resolves its
 // finding; and, when the run completed, so does an endpoint the run no
-// longer found. A failed run resolves nothing it did not see: it may have
+// longer found. A failed or stopped run resolves nothing it did not see: it may have
 // stopped before reaching it. A one-off scan is left alone.
 func (s *Service) ReconcileScan(ctx context.Context, scanID int64) error {
 	scan, err := s.Scan(ctx, scanID)

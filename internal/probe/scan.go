@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-// Scan limits. A scan is discovery, not a port scanner: a few thousand
-// addresses at a low, fixed rate.
+// Scan limits. A scan is discovery, not a port scanner: at most
+// a /16 at a low, fixed rate.
 const (
-	MaxScanAddresses = 4096 // per scan: a /20
+	MaxScanAddresses = 65536 // per scan: a /16
 	MaxScanPorts     = 16
 	DefaultScanRate  = 50  // connects per second
 	MaxScanRate      = 200 // connects per second
