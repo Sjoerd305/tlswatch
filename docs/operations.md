@@ -185,7 +185,7 @@ In a hosting network, switch off discovery scans from the server (`TLSWATCH_SERV
 
 ## SSH targets
 
-A target with protocol `ssh` (port 22 unless you say otherwise) watches an SSH server's host keys and the algorithms it offers. Nothing is probed for SSH unless you add such a target.
+A target with protocol `ssh` (port 22 unless you say otherwise) watches an SSH server's host keys and the algorithms it offers. No SSH server is checked unless you add such a target; a discovery scan looks for them on port 22 unless you give it other ports (below).
 
 What the server sees: per check and per address, one connection that reads the server's algorithm list and one per host key type it offers (usually two or three), one after the other, each closed before authentication. tlswatch sends no user name and tries no login. OpenSSH logs each as `Connection closed by <address> port <port> [preauth]`, from the address of the tlswatch server or of the node that probes the target. No login fails, so a tool that bans addresses for failed logins normally leaves them alone; one set to count every disconnect before authentication (fail2ban's `sshd` jail with `mode = aggressive`, for instance) may ban the probing address, so exempt it there (`ignoreip` in fail2ban). With the default interval that is a handful of connections a day.
 
@@ -195,7 +195,7 @@ The algorithms that are reported are those on the list under Settings › Defaul
 
 An SSH target also gets a grade, A to F, next to its offered algorithms and in the grade column of the targets list. It sorts servers by how well they are configured without alerting: a server that only offers SHA-1 next to better algorithms is a B with no finding. A C for Terrapin (CVE-2023-48795) goes away once the server offers strict key exchange, which OpenSSH 9.6 and later do. Your dashboards on `tlswatch_target_grade` and `tlswatch_targets_by_grade` now include SSH targets, so filter on the target if a panel should show TLS only.
 
-Discovery finds SSH servers too, but only on the ports you give it: add `22` to a scan's ports to sweep for SSH, and any other port where an SSH server answers is found as well. Port 22 is not scanned by default because every SSH server logs the connection, and a sweep of a range on port 22 looks like the start of a brute-force attempt to fail2ban and to intrusion detection; exempt the address you scan from, or scan from a node. A node finds SSH servers once it runs this version.
+Discovery finds SSH servers too: port 22 is one of the default ports, and an SSH server on any other port of the scan is found as well. Every SSH server logs the connection, and a sweep of a range on port 22 can look like the start of a brute-force attempt to fail2ban and to intrusion detection: exempt the address you scan from, or leave SSH out by filling in the ports without 22 (`-ports` for `tlswatch scan`). A scheduled scan keeps the ports it was saved with, so add `22` on the page of a schedule made before port 22 was a default. A node finds SSH servers from v0.2.0 on.
 
 A target probed from a node needs a node of this version or later; an older one is refused when the target is saved, and updates itself as nodes do.
 

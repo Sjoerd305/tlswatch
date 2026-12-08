@@ -2,6 +2,10 @@
 
 Newest first, one line per change.
 
+## Unreleased
+
+- Discovery looks for SSH servers by default: port 22 is now among the ports a scan tries when Ports is left empty, under Targets › Discover, in `POST /api/v2/discovery/schedules` without `ports` and in `tlswatch scan` without `-ports`, so SSH servers are found without adding the port by hand. SSH servers log the connection and fail2ban or intrusion detection may react to a sweep on port 22; exempt the address you scan from, or fill in the ports without 22. Scheduled scans made earlier keep the ports they were saved with; add `22` on the schedule's page to include SSH. An export from before this change leaves `ports` out of a schedule with the earlier defaults, and importing it now adds a schedule that includes port 22 next to the existing one; make a new export after upgrading. Asked for in issue #14.
+
 ## 0.2.0 - 2026-12-07
 
 - Upgrading from 0.1.6: take a backup first, as two schema migrations (30 and 31) run at the first start. The server now asks `api.github.com` once a day whether a newer release exists; switch that off with "Check for new releases" under Settings › General, or set `TLSWATCH_UPDATE_CHECK=false` before the first start, where the server should not or cannot reach GitHub. A node has to be of this version before it can probe SSH targets. Each of these is described in full below.
