@@ -30,7 +30,7 @@ func chunkSize(sc core.Scan) int {
 	return min(scanChunk, max(1, sc.Rate*nodeChunkTime/max(len(sc.Ports), 1)))
 }
 
-// runningScan is a scan StartScan runs: how to stop it, and when it ended.
+// runningScan is a scan RunScan started: how to stop it, and when it ended.
 type runningScan struct {
 	cancel context.CancelCauseFunc
 	done   chan struct{}
@@ -40,6 +40,10 @@ type runningScan struct {
 type scanStopped struct{ user string }
 
 func (e scanStopped) Error() string { return "stopped by " + e.user }
+
+// errRestore is the cause a scan's context ends with when a restore pauses
+// the scheduler.
+var errRestore = errors.New("stopped by the restore of a backup")
 
 // stopWait is how long StopScan waits for the scan to end: its open
 // connects are cut off, so it is a moment.
@@ -67,11 +71,39 @@ func (s *Scheduler) StopScan(ctx context.Context, id int64, user string) bool {
 	return true
 }
 
-// StartScan runs a scan that core.CreateScan recorded, in the background:
-// chunk by chunk, from this server or from its node, each chunk's findings
-// stored as it completes. It ends with the scheduler.
-func (s *Scheduler) StartScan(sc core.Scan, addrs []netip.Addr) {
+// RunScan records a scan with create (core.CreateScan or
+// core.StartScheduledScan) and runs it in the background. While a restore
+// runs it fails with ErrPaused without calling create. A pause waits for
+// the two steps together, so a scan recorded in the old database never runs
+// against the restored one.
+func (s *Scheduler) RunScan(create func() (core.Scan, []netip.Addr, error)) (core.Scan, error) {
 	s.init()
+	s.mu.Lock()
+	if s.paused {
+		s.mu.Unlock()
+		return core.Scan{}, ErrPaused
+	}
+	done := make(chan struct{})
+	s.creating[done] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.creating, done)
+		s.mu.Unlock()
+		close(done)
+	}()
+	sc, addrs, err := create()
+	if err != nil {
+		return sc, err
+	}
+	s.startScan(sc, addrs)
+	return sc, nil
+}
+
+// startScan runs a recorded scan in the background: chunk by chunk, from
+// this server or from its node, each chunk's findings stored as it
+// completes. It ends with the scheduler.
+func (s *Scheduler) startScan(sc core.Scan, addrs []netip.Addr) {
 	s.mu.Lock()
 	base := s.base
 	if base == nil {
@@ -101,6 +133,8 @@ func (s *Scheduler) StartScan(sc core.Scan, addrs []netip.Addr) {
 		case err != nil:
 			failure = err.Error()
 			switch {
+			case errors.Is(context.Cause(ctx), errRestore), errors.Is(err, core.ErrNodesPaused):
+				failure = errRestore.Error()
 			case errors.Is(err, context.Canceled):
 				failure = "stopped by a restart of the server"
 			case strings.Contains(err.Error(), "unsupported kind"):
@@ -139,15 +173,22 @@ func (s *Scheduler) runDueScans(ctx context.Context) {
 		return
 	}
 	for _, sch := range due {
-		sc, addrs, err := s.Core.StartScheduledScan(ctx, sch, core.ScheduleRunner)
+		var n int
+		sc, err := s.RunScan(func() (core.Scan, []netip.Addr, error) {
+			sc, addrs, err := s.Core.StartScheduledScan(ctx, sch, core.ScheduleRunner)
+			n = len(addrs)
+			return sc, addrs, err
+		})
+		if errors.Is(err, ErrPaused) {
+			return // still due after the restore
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				s.Log.Warn("scheduled scan not started", "schedule", sch.ID, "err", err)
 			}
 			continue
 		}
-		s.Log.Info("scheduled scan started", "schedule", sch.ID, "scan", sc.ID, "addresses", len(addrs))
-		s.StartScan(sc, addrs)
+		s.Log.Info("scheduled scan started", "schedule", sch.ID, "scan", sc.ID, "addresses", n)
 	}
 }
 

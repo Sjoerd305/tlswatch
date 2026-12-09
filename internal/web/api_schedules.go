@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/sjoerd305/tlswatch/internal/core"
@@ -252,7 +253,9 @@ func (s *Server) apiScheduleRun(w http.ResponseWriter, r *http.Request) {
 		s.apiFailErr(w, r, err, "No such scan schedule.")
 		return
 	}
-	scan, addrs, err := s.Core.StartScheduledScan(r.Context(), sc, apiSession(r).User.Email)
+	_, err = s.Sched.RunScan(func() (core.Scan, []netip.Addr, error) {
+		return s.Core.StartScheduledScan(r.Context(), sc, apiSession(r).User.Email)
+	})
 	if errors.Is(err, core.ErrScanBusy) {
 		apiFail(w, http.StatusConflict, "conflict", "A scan is already running from there; wait for it to finish.")
 		return
@@ -265,6 +268,5 @@ func (s *Server) apiScheduleRun(w http.ResponseWriter, r *http.Request) {
 		s.apiFailErr(w, r, err, "")
 		return
 	}
-	s.Sched.StartScan(scan, addrs)
 	s.writeSchedule(w, r, http.StatusOK, id)
 }

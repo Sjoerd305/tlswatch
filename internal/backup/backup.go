@@ -523,6 +523,12 @@ func prepare(ctx context.Context, path string, sealed, instance *secret.Key) err
 			return err
 		}
 	}
+	// A scan that ran while the backup was made runs nowhere now; left as
+	// running, it would keep every later scan from the same place waiting.
+	if _, err := m.W.ExecContext(ctx, `UPDATE scans SET state = 'failed', error = 'still running when the backup was made', finished_at = ?
+		WHERE state = 'running'`, time.Now().Unix()); err != nil {
+		return err
+	}
 	if sealed != nil {
 		if err := reseal(ctx, path, sealed, instance); err != nil {
 			return err

@@ -588,3 +588,105 @@ func TestRetryKeepsTheReference(t *testing.T) {
 		t.Fatalf("references %q", refs)
 	}
 }
+
+// While one channel hangs, alerts queued later still go out on another, and
+// the hanging channel's own alerts are not taken a second time.
+func TestRunDeliversNewAlertsWhileAChannelHangs(t *testing.T) {
+	o := newOutbox(t)
+	slow, fast := o.channel("slow"), o.channel("fast")
+	release, hanging := make(chan struct{}), make(chan struct{}, 10)
+	o.d.Senders = func(c Channel) Sender {
+		if c.Name == "slow" {
+			return senderFunc(func(Message) error { hanging <- struct{}{}; <-release; return nil })
+		}
+		return recorder{o, c.Name}
+	}
+	ctx, cancel := context.WithCancel(o.ctx)
+	stopped := make(chan struct{})
+	go func() { o.d.Run(ctx); close(stopped) }()
+	o.enqueue(slow, EventOpen, alertMsg("critical", "x"))
+	o.clock.Add(BatchDelay)
+	o.d.Wake()
+	<-hanging
+	for i := range 2 {
+		o.enqueue(fast, EventOpen, alertMsg("critical", "y"))
+		o.clock.Add(BatchDelay)
+		o.d.Wake()
+		deadline := time.Now().Add(3 * time.Second)
+		for len(o.take("fast")) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("alert %d on the fast channel waited for the hanging one", i+1)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case <-stopped:
+		t.Fatal("Run ended before the delivery under way")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-stopped
+	if len(hanging) != 0 {
+		t.Fatal("the alert of the hanging channel was sent twice")
+	}
+	if r := o.rows(slow)[0]; r.state != "sent" || r.attempts != 1 {
+		t.Fatalf("slow row: %+v", r)
+	}
+}
+
+// Hold waits for the message being sent and no longer than its context; the
+// rest of the channel's queue stays pending and goes out after the release.
+func TestHoldWaitsForOneMessageOnly(t *testing.T) {
+	o := newOutbox(t)
+	ch := o.channel("ops")
+	release, sending := make(chan struct{}), make(chan struct{}, 10)
+	o.d.Senders = func(Channel) Sender {
+		return senderFunc(func(Message) error { sending <- struct{}{}; <-release; return nil })
+	}
+	// Digests are never batched: three messages.
+	for range 3 {
+		o.enqueue(ch, EventDigest, alertMsg("info", "digest"))
+	}
+	o.clock.Add(BatchDelay)
+	flushed := make(chan error, 1)
+	go func() { flushed <- o.d.Flush(o.ctx) }()
+	<-sending
+	short, cancel := context.WithTimeout(o.ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := o.d.Hold(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Hold past its context: %v", err)
+	}
+	if o.d.isHeld() {
+		t.Fatal("still held after Hold gave up")
+	}
+	type held struct {
+		release func()
+		err     error
+	}
+	got := make(chan held, 1)
+	go func() { r, err := o.d.Hold(o.ctx); got <- held{r, err} }()
+	for !o.d.isHeld() {
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	h := <-got
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if err := <-flushed; err != nil {
+		t.Fatal(err)
+	}
+	o.flush() // held: sends nothing
+	if r := o.rows(ch); r[0].state != "sent" || r[1].state != "pending" || r[2].state != "pending" || r[1].attempts != 0 {
+		t.Fatalf("while held: %+v", r)
+	}
+	h.release()
+	o.flush()
+	for i, r := range o.rows(ch) {
+		if r.state != "sent" || r.attempts != 1 {
+			t.Fatalf("row %d after the release: %+v", i, r)
+		}
+	}
+}

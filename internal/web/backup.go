@@ -173,7 +173,7 @@ func (s *Server) restoreUpload(w http.ResponseWriter, r *http.Request, setup boo
 }
 
 // restore checks the upload, then replaces the database while checks,
-// housekeeping and alert delivery are paused, and drops what was kept in
+// housekeeping and alert delivery are paused and scans are stopped, and drops what was kept in
 // memory about the old one.
 func (s *Server) restore(r *http.Request, file io.Reader, pass string, setup bool) error {
 	if !s.restoring.TryLock() {
@@ -196,7 +196,12 @@ func (s *Server) restore(r *http.Request, file io.Reader, pass string, setup boo
 		s.Nodes.Resume()
 		return err
 	}
-	release := s.Dispatch.Hold()
+	release, err := s.Dispatch.Hold(ctx)
+	if err != nil {
+		s.Sched.Resume(ctx, false)
+		s.Nodes.Resume()
+		return err
+	}
 	var guard func(context.Context, *sql.Conn) error
 	if setup {
 		guard = func(ctx context.Context, c *sql.Conn) error {
