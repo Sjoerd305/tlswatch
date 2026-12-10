@@ -90,9 +90,8 @@ func TestReorderedChunksAndHeaderRefused(t *testing.T) {
 }
 
 // One-time links and calendar feeds from before the backup do not come back
-// to life, and the
-// sealed settings (Google client secret, CT API key) are re-sealed for the
-// instance that restores.
+// to life, and the sealed settings (Google client secret, CT API key) are
+// re-sealed for the instance that restores.
 func TestRestoreDropsLinksAndReSealsSettings(t *testing.T) {
 	ctx := context.Background()
 	ka, kb := key(t, 'a'), key(t, 'b')
