@@ -554,14 +554,7 @@ func (c *Client) startCRL(ctx context.Context, j Job) {
 			delete(c.cancels, j.ID)
 			c.mu.Unlock()
 		}()
-		local := j.CRL.AllowLocal && c.AllowLocal
-		client := crl.NewClient(func(ip net.IP) error {
-			if !local && probe.IsLocalIP(ip) {
-				return errors.New("loopback and link-local addresses are not fetched")
-			}
-			return c.allow(ip)
-		})
-		data, err := crl.Fetch(jctx, client, j.CRL.URL)
+		data, err := crl.Fetch(jctx, c.crlClient(j.CRL.AllowLocal && c.AllowLocal), j.CRL.URL)
 		if jctx.Err() != nil {
 			c.Log.Info("job cancelled", "job", j.ID)
 			return
@@ -574,6 +567,20 @@ func (c *Client) startCRL(ctx context.Context, j Job) {
 		c.Log.Info("crl fetched", "job", j.ID, "url", j.CRL.URL, "bytes", len(data))
 		c.deliver(j.ID, Result{CRL: data})
 	}()
+}
+
+// crlClient is the client of a crl job. It connects to the CRL host
+// directly, never through HTTPS_PROXY, as a probe does: through a proxy
+// the allowlist and the local-address rule would judge the proxy's
+// address, and the server could have the node fetch any URL the proxy
+// reaches.
+func (c *Client) crlClient(local bool) *http.Client {
+	return crl.NewDirectClient(func(ip net.IP) error {
+		if !local && probe.IsLocalIP(ip) {
+			return errors.New("loopback and link-local addresses are not fetched")
+		}
+		return c.allow(ip)
+	})
 }
 
 // deliver posts a job's result to the server.

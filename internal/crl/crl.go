@@ -50,8 +50,22 @@ func URL(c *x509.Certificate) string {
 // redirects only to http:// or https://, a 30-second timeout, and the
 // proxy from the environment like every other outbound client. allow,
 // when set, refuses an address it returns an error for, as a probe does;
-// through a proxy it judges the proxy's address.
+// through a proxy it judges the proxy's address, so a fetch whose limits
+// must hold for the CRL host itself uses NewDirectClient.
 func NewClient(allow func(net.IP) error) *http.Client {
+	return newClient(allow, true)
+}
+
+// NewDirectClient is NewClient without the proxy from the environment: it
+// always connects to the CRL host itself, so allow judges the address the
+// URL and every redirect resolve to and a proxy cannot carry the request
+// past it. A node's fetch and the server's fetch for a chain that did not
+// verify use it.
+func NewDirectClient(allow func(net.IP) error) *http.Client {
+	return newClient(allow, false)
+}
+
+func newClient(allow func(net.IP) error, proxy bool) *http.Client {
 	d := &net.Dialer{Timeout: Timeout}
 	if allow != nil {
 		d.Control = func(_, address string, _ syscall.RawConn) error {
@@ -67,6 +81,9 @@ func NewClient(allow func(net.IP) error) *http.Client {
 	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = d.DialContext
+	if !proxy {
+		t.Proxy = nil
+	}
 	return &http.Client{Timeout: Timeout, Transport: t, CheckRedirect: checkRedirect}
 }
 
