@@ -139,8 +139,23 @@ func (c *Client) Enrol(ctx context.Context, token string) (int64, error) {
 	if err := os.MkdirAll(c.Data, 0o700); err != nil {
 		return 0, err
 	}
+	// A fresh file, never one that is already there: run as root in a
+	// directory the node's user owned, a link left in its place would be
+	// followed.
 	tmp := CredentialFile(c.Data) + ".new"
-	if err := os.WriteFile(tmp, []byte(er.Credential+"\n"), 0o600); err != nil {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	_, err = f.WriteString(er.Credential + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
 		return 0, err
 	}
 	if err := os.Rename(tmp, CredentialFile(c.Data)); err != nil {
