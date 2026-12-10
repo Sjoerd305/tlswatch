@@ -22,6 +22,11 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      - name: Release notes
+        # The version's section of CHANGELOG.md, written from changelog.d/
+        # by `go run ./scripts/changelog -release X.Y.Z` before dev went to
+        # main. A tag without a section stops here, before anything is built.
+        run: go run ./scripts/changelog -notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       - name: Build
         run: |
           mkdir dist
@@ -51,7 +56,7 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md
           # v0.0.x tags are test releases: marked as such, and the image
           # below does not move "latest" for them.
           prerelease: ${{ startsWith(github.ref_name, 'v0.0.') }}
