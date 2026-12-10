@@ -146,7 +146,7 @@ func (c *Client) Enrol(ctx context.Context, token string) (int64, error) {
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the credential file in the node's own data directory, created fresh
 	if err != nil {
 		return 0, err
 	}
