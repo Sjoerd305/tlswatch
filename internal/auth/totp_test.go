@@ -183,7 +183,7 @@ func TestMFAState(t *testing.T) {
 	s, c := newService(t)
 	v := s.SealMFA(User{ID: 7, pwStamp: passwordStamp("hash")}, "/targets")
 	st, err := s.OpenMFA(v)
-	if err != nil || st.UserID != 7 || st.Next != "/targets" || st.Password == "" {
+	if err != nil || st.UserID != 7 || st.Next != "/targets" || st.Stamp == "" {
 		t.Fatalf("open: %+v %v", st, err)
 	}
 	if _, err := s.OpenMFA(s.SealState(OIDCState{State: "x", Expires: s.Now().Add(time.Hour).Unix()})); err == nil {

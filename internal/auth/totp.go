@@ -252,7 +252,7 @@ func normalizeCode(code string) string {
 // from the state SealMFA sealed then. Like LoginCode, but the state ends
 // when the password changed since it was sealed.
 func (s *Service) LoginMFA(ctx context.Context, st MFAState, code, ip string) (u User, recovery bool, err error) {
-	return s.loginCode(ctx, st.UserID, &st.Password, code, ip)
+	return s.loginCode(ctx, st.UserID, &st.Stamp, code, ip)
 }
 
 // LoginCode checks a code of the user with the given ID: code is the
@@ -336,10 +336,10 @@ func (s *Service) checkCode(ctx context.Context, id int64, sealed []byte, lastSt
 type MFAState struct {
 	UserID int64  `json:"u"`
 	Next   string `json:"n"`
-	// Password is the stamp of the password that was checked; LoginMFA
+	// Stamp is the stamp of the password that was checked; LoginMFA
 	// refuses the state once the password has changed.
-	Password string `json:"p"`
-	Expires  int64  `json:"e"`
+	Stamp   string `json:"p"`
+	Expires int64  `json:"e"`
 }
 
 // mfaTTL is how long the code may take after the password.
@@ -348,7 +348,7 @@ const mfaTTL = 5 * time.Minute
 // SealMFA seals the state of a sign-in waiting for its code, for the user
 // Login returned with ErrSecondFactor.
 func (s *Service) SealMFA(u User, next string) string {
-	b, _ := json.Marshal(MFAState{UserID: u.ID, Next: next, Password: u.pwStamp, Expires: s.Now().Add(mfaTTL).Unix()})
+	b, _ := json.Marshal(MFAState{UserID: u.ID, Next: next, Stamp: u.pwStamp, Expires: s.Now().Add(mfaTTL).Unix()})
 	return base64.RawURLEncoding.EncodeToString(s.Key.Seal("mfa.state", b))
 }
 
@@ -360,7 +360,7 @@ func (s *Service) OpenMFA(v string) (MFAState, error) {
 		return st, ErrTokenInvalid
 	}
 	b, err := s.Key.Open("mfa.state", raw)
-	if err != nil || json.Unmarshal(b, &st) != nil || st.Expires < s.now() || st.UserID == 0 || st.Password == "" {
+	if err != nil || json.Unmarshal(b, &st) != nil || st.Expires < s.now() || st.UserID == 0 || st.Stamp == "" {
 		return MFAState{}, ErrTokenInvalid
 	}
 	return st, nil
