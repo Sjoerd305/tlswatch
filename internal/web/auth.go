@@ -234,7 +234,10 @@ func (s *Server) ssoStart(provider string) http.HandlerFunc {
 			s.serverError(w, r, err)
 			return
 		}
-		setCookie(w, info(r).https, oidcCookie, s.Auth.SealState(st), "/auth/"+provider, 600)
+		// Path / so that over HTTPS the cookie can carry the __Host- prefix:
+		// a state planted from a sibling subdomain or over plain HTTP is
+		// then never read. The sealed state names its provider.
+		setCookie(w, info(r).https, cookieName(oidcCookie, info(r).https), s.Auth.SealState(st), "/", 600)
 		http.Redirect(w, r, redirect, http.StatusFound)
 	}
 }
@@ -243,8 +246,8 @@ func (s *Server) ssoStart(provider string) http.HandlerFunc {
 // back here with a code.
 func (s *Server) ssoCallback(provider string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(oidcCookie)
-		setCookie(w, info(r).https, oidcCookie, "", "/auth/"+provider, -1)
+		c, err := readCookie(r, oidcCookie, info(r).https)
+		setCookie(w, info(r).https, cookieName(oidcCookie, info(r).https), "", "/", -1)
 		if err != nil {
 			http.Redirect(w, r, "/login?error=expired", http.StatusSeeOther)
 			return

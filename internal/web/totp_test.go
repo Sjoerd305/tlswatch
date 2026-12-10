@@ -267,7 +267,7 @@ func TestOIDCSignInWeb(t *testing.T) {
 	rec := hs.req("GET", "/auth/oidc", nil)
 	loc, _ := url.Parse(rec.Header().Get("Location"))
 	state := cookieNamed(rec, oidcCookie)
-	if rec.Code != http.StatusFound || loc == nil || !strings.HasPrefix(loc.String(), idp.URL+"/auth?") || state == nil || state.Path != "/auth/oidc" ||
+	if rec.Code != http.StatusFound || loc == nil || !strings.HasPrefix(loc.String(), idp.URL+"/auth?") || state == nil || state.Path != "/" ||
 		loc.Query().Get("redirect_uri") != "http://example.com/auth/oidc/callback" {
 		t.Fatalf("start: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
