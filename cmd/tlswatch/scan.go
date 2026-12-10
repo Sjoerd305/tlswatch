@@ -26,6 +26,7 @@ import (
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/core"
@@ -368,7 +369,7 @@ func printScanSummary(w io.Writer, rep scanReport, now time.Time) {
 		for _, f := range e.Findings {
 			kinds = append(kinds, f.Kind)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Status, endpointOf(e), dash(e.ServerName), dash(e.Grade), days, dash(e.Subject+e.Software), dash(strings.Join(kinds, ", ")))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Status, termSafe(endpointOf(e)), dash(termSafe(e.ServerName)), dash(e.Grade), days, dash(termSafe(e.Subject+e.Software)), dash(termSafe(strings.Join(kinds, ", "))))
 	}
 	_ = tw.Flush()
 	c := countStatus(all)
@@ -377,6 +378,19 @@ func printScanSummary(w io.Writer, rep scanReport, now time.Time) {
 		kinds += fmt.Sprintf(" and %d SSH %s", len(rep.SSHEndpoints), plural(len(rep.SSHEndpoints), "server", "servers"))
 	}
 	fmt.Fprintf(w, "\n%s: %d critical, %d warning, %d ok.\n", kinds, c.Critical, c.Warning, c.OK)
+}
+
+// termSafe replaces control characters (ESC, CR, BEL, the C1 controls and
+// the rest) with '?', so that a certificate subject or name an endpoint chose
+// cannot send escape sequences to the terminal the summary is printed on, and
+// a tab cannot shift the columns.
+func termSafe(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 func dash(s string) string {
