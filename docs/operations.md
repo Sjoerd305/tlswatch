@@ -49,6 +49,8 @@ sudo -u tlswatch sh -c 'set -a; . /etc/tlswatch.env; exec tlswatch backup /var/l
 
 Create a personal API token under Account and send it as `Authorization: Bearer <token>` to `/api/v2`. A valid token has its own limit of 10 requests per second with a burst of 100, across all addresses using that token. Other clients sharing its address cannot exhaust this per-token budget without possessing the token.
 
+When someone leaves, disable their user under Settings › Users as well as removing them at the identity provider. tlswatch does not ask the provider about a user between sign-ins, so their API tokens and sessions keep working until they next try to sign in (refused when the role claim puts them in no role group, which then revokes both) or until the user is disabled here.
+
 Missing or invalid credentials share a separate budget per client IP. The first 20 failures receive `401` with `WWW-Authenticate`; further failures receive `429` with `Retry-After`. One failure slot returns every 30 seconds. Valid tokens continue working while this address budget is exhausted, subject to their own limit and role. Successful requests do not reset the failure budget. Expired or revoked tokens and tokens belonging to disabled users count as failures. Browser sessions and nodes use their own authentication paths.
 
 For `429`, follow `Retry-After` before retrying. The response message distinguishes a token's own request limit from an address's failed-authentication limit. For `401`, check the token and header rather than repeatedly retrying unchanged credentials. A `503` while checking a token indicates a service or database problem; it does not count as an invalid credential.

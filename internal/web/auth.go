@@ -278,6 +278,9 @@ func (s *Server) ssoCallback(provider string) http.HandlerFunc {
 				}
 				s.Core.Audit(r.Context(), "", "user.signin.refused", "provider "+provider, fmt.Sprintf("%s; ip=%s", msg, info(r).ip))
 			}
+			if out.Revoked {
+				s.Core.Audit(r.Context(), provider+" sign-in", "user.update", "user "+u.Email, fmt.Sprintf("in no role group of the role claim; sessions ended; %d API tokens revoked", out.RevokedTokens))
+			}
 			http.Redirect(w, r, "/login?error="+provider, http.StatusSeeOther)
 			return
 		}
@@ -350,6 +353,15 @@ type inviteData struct {
 	User  auth.User
 	Error string
 	Valid bool
+	// HasTokens shows the choice to revoke the user's API tokens.
+	HasTokens bool
+}
+
+// hasAPITokens reports whether the user has API tokens, for the choice on
+// the password link page.
+func (s *Server) hasAPITokens(r *http.Request, id int64) bool {
+	ts, err := s.Auth.APITokens(r.Context(), id)
+	return err != nil || len(ts) > 0
 }
 
 func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
@@ -358,6 +370,7 @@ func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
 	if id, err := s.Auth.PeekToken(r.Context(), auth.TokenInvite, tok); err == nil {
 		if u, err := s.Auth.UserByID(r.Context(), id); err == nil && u.Enabled && u.Method == auth.MethodLocal {
 			d.User, d.Valid = u, true
+			d.HasTokens = s.hasAPITokens(r, u.ID)
 		}
 	}
 	s.render(w, r, "invite", &Page{Title: "Set your password", Data: d})
@@ -376,6 +389,7 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Valid = true
+	d.HasTokens = s.hasAPITokens(r, d.User.ID)
 	pw := r.PostFormValue("password")
 	if pw != r.PostFormValue("password2") {
 		d.Error = "The passwords do not match."
@@ -395,8 +409,22 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.Core.Audit(r.Context(), d.User.Email, "user.password", "user "+d.User.Email, "password set via one-time link")
 	_ = s.Auth.DeleteUserSessions(r.Context(), d.User.ID)
+	detail := "password set via one-time link"
+	// The tokens are revoked unless the user unticked the choice; a form
+	// without the choice was shown when there were none, so any there now
+	// are revoked too.
+	if r.PostFormValue("token_choice") == "" || r.PostFormValue("revoke_tokens") != "" {
+		n, err := s.Auth.DeleteUserAPITokens(r.Context(), d.User.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if n > 0 {
+			detail += fmt.Sprintf("; %d API tokens revoked", n)
+		}
+	}
+	s.Core.Audit(r.Context(), d.User.Email, "user.password", "user "+d.User.Email, detail)
 	s.startSession(w, r, d.User, "/")
 }
 
