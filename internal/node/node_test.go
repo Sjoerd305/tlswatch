@@ -417,6 +417,26 @@ func TestInstallScriptServedForValidToken(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown token: %s", resp.Status)
 	}
+	// The token as a bearer token, so the command keeps it out of the URL.
+	for name, c := range map[string]struct {
+		auth string
+		want int
+	}{"bearer": {"Bearer " + tok, http.StatusOK}, "none": {"", http.StatusNotFound},
+		"unknown": {"Bearer unknown", http.StatusNotFound}, "not bearer": {tok, http.StatusNotFound}} {
+		req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/agent/v1/install", nil)
+		if c.auth != "" {
+			req.Header.Set("Authorization", c.auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != c.want || (c.want == http.StatusOK && !strings.Contains(string(body), "TOKEN='"+tok+"'")) {
+			t.Fatalf("install script, %s: %s", name, resp.Status)
+		}
+	}
 	resp, _ = http.Get(e.srv.URL + "/agent/v1/uninstall")
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -476,6 +496,21 @@ func TestDownloadOwnBinary(t *testing.T) {
 	want, _ := fileSHA256(bin)
 	if string(body) != "binary" || resp.Header.Get(HeaderSHA256) != want {
 		t.Fatalf("download: %q %s", body, resp.Header.Get(HeaderSHA256))
+	}
+	// The install token as a bearer token, as the install commands send
+	// it, so it is in no URL; a wrong one is refused.
+	for bearer, want := range map[string]int{tok: http.StatusOK, "unknown": http.StatusUnauthorized} {
+		req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/agent/v1/download/"+OwnPlatform(), nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != want || (want == http.StatusOK && string(body) != "binary") {
+			t.Fatalf("download with bearer %s: %s", bearer, resp.Status)
+		}
 	}
 	// The signed checksums are served for the node to check itself.
 	resp, _ = http.Get(e.srv.URL + "/agent/v1/release/sums")
