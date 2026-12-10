@@ -104,6 +104,43 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// rawIDP is an issuing distribution point with the given DER content.
+func rawIDP(content ...byte) pkix.Extension {
+	return pkix.Extension{Id: oidIssuingDistributionPoint, Critical: true, Value: append([]byte{0x30, byte(len(content))}, content...)}
+}
+
+// A CRL of the same issuer that is validly signed but covers less than
+// every certificate, or a partition that cannot be matched to the URL,
+// is not taken as the leaf's CRL.
+func TestCheckIDPScope(t *testing.T) {
+	iss := newCA(t, "Example CA")
+	u := "http://crl.example.nl/7.crl"
+	full := idp(t, u).Value[2:] // [0] distributionPoint naming u
+	for name, c := range map[string]struct {
+		ext  pkix.Extension
+		want string // "" when taken
+	}{
+		"only user certificates":          {rawIDP(0x81, 0x01, 0xff), ""},
+		"full name and user certificates": {rawIDP(append(append([]byte{}, full...), 0x81, 0x01, 0xff)...), ""},
+		"false flag written out":          {rawIDP(0x82, 0x01, 0x00), ""},
+		"only CA certificates":            {rawIDP(0x82, 0x01, 0xff), "limited in scope (only CA certificates)"},
+		"only some reasons":               {rawIDP(0x83, 0x02, 0x07, 0x80), "limited in scope (only some revocation reasons)"},
+		"indirect":                        {rawIDP(0x84, 0x01, 0xff), "limited in scope (indirect)"},
+		"only attribute certificates":     {rawIDP(0x85, 0x01, 0xff), "limited in scope (only attribute certificates)"},
+		"for this URL but only CA":        {rawIDP(append(append([]byte{}, full...), 0x82, 0x01, 0xff)...), "limited in scope"},
+		// nameRelativeToCRLIssuer: [1] { SET OF AttributeTypeAndValue CN=a }
+		"relative name":           {rawIDP(0xa0, 0x0d, 0xa1, 0x0b, 0x30, 0x09, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x02, 'a', 'b'), "named without a URL"},
+		"full name without a URI": {idp(t), "named without a URL"},
+		"bad flag":                {rawIDP(0x82, 0x02, 0xff, 0xff), "malformed flag"},
+		"trailing data":           {rawIDP(0x82, 0x01, 0xff, 0x05, 0x00), "malformed"},
+	} {
+		_, err := Check(iss.crl(t, c.ext), iss.cert, u)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestURL(t *testing.T) {
 	c := &x509.Certificate{CRLDistributionPoints: []string{"ldap://dir.example.nl/cn=CA", "http://user:pw@crl.example.nl/a.crl", "http://crl.example.nl/b.crl"}}
 	if got := URL(c); got != "http://crl.example.nl/b.crl" {
