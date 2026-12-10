@@ -263,3 +263,136 @@ func TestCRLOfUntrustedChainOnlyFromPublicAddresses(t *testing.T) {
 		t.Fatalf("unverified refs %+v", refs)
 	}
 }
+
+// unverified serves a chain that does not verify under the target's trust.
+func unverified(ip string, chain ...*x509.Certificate) probe.Address {
+	a := served(ip, chain...)
+	a.Verified, a.VerifyError = false, "x509: certificate signed by unknown authority"
+	return a
+}
+
+// A chain that does not verify may name a CA's CRL with an issuer of its
+// own making. Its failed attempts must not hold back the daily fetch of
+// that CRL for the leaves that verify, nor count towards their
+// revocation_unknown.
+func TestCRLOfUntrustedChainCannotHoldBackOthers(t *testing.T) {
+	e := newEnv(t)
+	iss := crlCA(t)
+	cs := &crlServer{ca: iss, issued: time.Now().Add(-time.Hour)}
+	srv := httptest.NewServer(cs)
+	defer srv.Close()
+	e.svc.CRLClient = srv.Client()
+	url := srv.URL + "/shared.crl"
+	fake := crlCA(t)
+	bad := result(unverified("192.0.2.66", crlLeaf(t, fake, url), fake.cert))
+	leaf := crlLeaf(t, iss, url)
+	good := result(served("192.0.2.1", leaf, iss.cert))
+	attacker, victim := e.target(func(t *Target) { t.Name = "Attacker" }), e.target(nil)
+	run := func(tg Target, r probe.Result) {
+		t.Helper()
+		cur, _ := e.svc.Target(e.ctx, tg.ID)
+		e.svc.RefreshCRLs(e.ctx, cur, r, nil)
+		e.apply(tg.ID, r)
+	}
+
+	// The unverified chain comes first while nothing is cached: its
+	// attempt fails, and the verified chain still fetches the same hour.
+	run(attacker, bad)
+	run(victim, good)
+	c, err := e.svc.CRLByURL(e.ctx, url)
+	if err != nil || cs.fetches != 2 || c.FetchedAt == 0 || c.IssuerKey != probe.KeyID(iss.cert) || c.FailStreak != 0 {
+		t.Fatalf("first day: fetches=%d %+v %v", cs.fetches, c, err)
+	}
+	for day := 1; day <= check.UnknownAfter+1; day++ {
+		cs.mu.Lock()
+		cs.issued = cs.issued.Add(CRLEvery)
+		if day == check.UnknownAfter+1 {
+			cs.revoked = append(cs.revoked, leaf.SerialNumber)
+		}
+		cs.mu.Unlock()
+		e.clock.Add(CRLEvery)
+		before := cs.fetches
+		run(attacker, bad)
+		if cs.fetches != before {
+			t.Fatalf("day %d: the unverified chain fetched the CRL held for another issuer", day)
+		}
+		if c2, _ := e.svc.CRLByURL(e.ctx, url); c2.AttemptedAt != c.AttemptedAt || c2.FailStreak != 0 {
+			t.Fatalf("day %d: the unverified chain recorded its attempt: %+v", day, c2)
+		}
+		run(victim, good)
+		if cs.fetches != before+1 {
+			t.Fatalf("day %d: the verified chain did not fetch: %d", day, cs.fetches)
+		}
+		c, _ = e.svc.CRLByURL(e.ctx, url)
+		open := e.open(victim.ID)
+		if _, unknown := open[check.RevocationUnknown]; unknown {
+			t.Fatalf("day %d: revocation_unknown on the verified target", day)
+		}
+		if _, revoked := open[check.Revoked]; revoked != (day == check.UnknownAfter+1) {
+			t.Fatalf("day %d: revoked=%v", day, revoked)
+		}
+	}
+}
+
+// A CRL fetched only for a chain that does not verify is named and may be
+// signed by whoever runs the endpoint: only the serials of the leaves it
+// served are stored, and a verified chain of the same issuer fetches the
+// whole list itself.
+func TestCRLOfUntrustedChainKeepsOnlyItsLeaves(t *testing.T) {
+	e := newEnv(t)
+	iss := crlCA(t)
+	url := "/own.crl"
+	cs := &crlServer{ca: iss, issued: time.Now().Add(-time.Hour)}
+	srv := httptest.NewServer(cs)
+	defer srv.Close()
+	e.svc.CRLClient = srv.Client()
+	url = srv.URL + url
+	leaf := crlLeaf(t, iss, url)
+	cs.revoked = append(cs.revoked, leaf.SerialNumber)
+	for i := int64(1); i <= 500; i++ {
+		cs.revoked = append(cs.revoked, big.NewInt(1_000_000+i))
+	}
+	rows := func(id int64) (n int) {
+		t.Helper()
+		if err := e.svc.DB.R.QueryRow("SELECT COUNT(*) FROM crl_entries WHERE crl_id = ?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	tg := e.target(nil)
+	r := result(unverified("192.0.2.66", leaf, iss.cert))
+	e.svc.RefreshCRLs(e.ctx, tg, r, nil)
+	e.apply(tg.ID, r)
+	c, err := e.svc.CRLByURL(e.ctx, url)
+	if err != nil || !c.Partial || c.FetchedAt == 0 || c.Entries != 501 || rows(c.ID) != 1 {
+		t.Fatalf("unverified: %+v rows=%d %v", c, rows(c.ID), err)
+	}
+	if _, revoked := e.open(tg.ID)[check.Revoked]; !revoked {
+		t.Fatal("the unverified chain's own revoked leaf was not found")
+	}
+	// Again the same day: nothing is fetched.
+	e.svc.RefreshCRLs(e.ctx, tg, r, nil)
+	if cs.fetches != 1 {
+		t.Fatalf("fetches %d", cs.fetches)
+	}
+
+	// A verified chain of the same issuer does not make do with the
+	// partial copy, and once it holds the whole list, the unverified chain
+	// keeps it whole.
+	other := e.target(func(t *Target) { t.Name = "Other" })
+	e.svc.RefreshCRLs(e.ctx, other, result(served("192.0.2.1", crlLeaf(t, iss, url), iss.cert)), nil)
+	c, _ = e.svc.CRLByURL(e.ctx, url)
+	if cs.fetches != 2 || c.Partial || rows(c.ID) != 501 {
+		t.Fatalf("verified: fetches=%d %+v rows=%d", cs.fetches, c, rows(c.ID))
+	}
+	e.clock.Add(CRLEvery)
+	cs.mu.Lock()
+	cs.issued = cs.issued.Add(time.Hour)
+	cs.mu.Unlock()
+	e.svc.RefreshCRLs(e.ctx, tg, r, nil)
+	c, _ = e.svc.CRLByURL(e.ctx, url)
+	if cs.fetches != 3 || c.Partial || rows(c.ID) != 501 {
+		t.Fatalf("unverified after verified: fetches=%d %+v rows=%d", cs.fetches, c, rows(c.ID))
+	}
+}
