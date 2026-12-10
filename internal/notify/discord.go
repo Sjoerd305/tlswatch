@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -43,7 +44,7 @@ func (d *DiscordSender) Send(ctx context.Context, m Message) error {
 
 // SendRef posts m and returns Discord's message ID.
 func (d *DiscordSender) SendRef(ctx context.Context, m Message) (string, error) {
-	text := truncateRunes(m.Subject+"\n\n"+strings.TrimRight(m.Body, "\n"), maxDiscordChars)
+	text := truncateRunes(discordEscape(m.Subject+"\n\n"+strings.TrimRight(m.Body, "\n")), maxDiscordChars)
 	// No mentions: a target name or a certificate field must not be able
 	// to page the whole server with @everyone.
 	body, err := json.Marshal(map[string]any{"content": text, "allowed_mentions": map[string]any{"parse": []string{}}})
@@ -81,4 +82,46 @@ func (d *DiscordSender) SendRef(ctx context.Context, m Message) (string, error) 
 
 func (d *DiscordSender) redact(err error) error {
 	return redactErr(err, d.S.WebhookURL, url.PathEscape(d.S.WebhookURL), secretPath(d.S.WebhookURL))
+}
+
+// discordMarkup are the characters Discord's Markdown acts on: emphasis,
+// strike-through, spoilers, code, block quotes, headings and masked links.
+const discordMarkup = "\\*_~`|>#[]()"
+
+// discordURLRe is a URL in the text, which Discord turns into a link of
+// its own.
+var discordURLRe = regexp.MustCompile(`https?://[^\s<>]+`)
+
+// discordEscape makes the text show as it is: a certificate field or a
+// target name such as "[Renew](https://evil.example)" must not become a
+// masked link, or bold text, in a trusted alert. Markup outside a URL is
+// escaped with a backslash; inside a URL, where a backslash would end the
+// link, the same characters are percent-encoded so the link still works
+// and shows its full address (all but "#", which starts the fragment and
+// is no markup there).
+func discordEscape(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, loc := range discordURLRe.FindAllStringIndex(s, -1) {
+		backslashMarkup(&b, s[last:loc[0]])
+		for _, r := range s[loc[0]:loc[1]] {
+			if r != '#' && strings.ContainsRune(discordMarkup, r) {
+				fmt.Fprintf(&b, "%%%02X", r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		last = loc[1]
+	}
+	backslashMarkup(&b, s[last:])
+	return b.String()
+}
+
+func backslashMarkup(b *strings.Builder, s string) {
+	for _, r := range s {
+		if strings.ContainsRune(discordMarkup, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
 }
