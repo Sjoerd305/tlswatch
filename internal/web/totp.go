@@ -160,8 +160,14 @@ func (s *Server) totpRecovery(w http.ResponseWriter, r *http.Request) {
 }
 
 // totpDisable turns the user's own TOTP off, unless their role must use it.
+// While the settings cannot be read it is refused, as totpDue treats TOTP
+// as required then, so a database error never lifts the requirement.
 func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 	u := user(r)
+	if info(r).settingsErr != nil {
+		s.back(w, r, "/account", "The settings cannot be read, so two-factor sign-in cannot be turned off now. Try again shortly.", "crit")
+		return
+	}
 	if info(r).settings.SignIn.TOTPRequired(string(u.Role)) {
 		s.back(w, r, "/account", "An administrator requires two-factor sign-in for "+string(u.Role)+"s; it cannot be turned off.", "crit")
 		return

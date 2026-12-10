@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjoerd305/tlswatch/internal/auth"
 	"github.com/sjoerd305/tlswatch/internal/authz"
+	"github.com/sjoerd305/tlswatch/internal/config"
 )
 
 // totpNow is the code of a base32 secret at t, as an authenticator app
@@ -288,5 +290,33 @@ func TestOIDCSignInWeb(t *testing.T) {
 	}
 	if body := hs.do(authz.Admin, "GET", "/settings/users", nil, false).Body.String(); !strings.Contains(body, "Keycloak") {
 		t.Fatal("users list does not name the provider")
+	}
+}
+
+// While the settings cannot be read, a user cannot turn their own TOTP off:
+// the requirement of their role is unknown, so it is not lifted.
+func TestTOTPDisableRefusedWhenSettingsFail(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	id := hs.userID(authz.Viewer)
+	u, _ := hs.srv.Auth.UserByID(ctx, id)
+	setup, _ := hs.srv.Auth.BeginTOTP(u, "tlswatch")
+	if _, err := hs.srv.Auth.ConfirmTOTP(ctx, u, setup.Sealed, totpNow(t, setup.Secret, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = hs.srv.Auth.UserByID(ctx, id)
+	later := time.Now().Add(30 * time.Second)
+	hs.srv.Auth.Now = func() time.Time { return later }
+	r := httptest.NewRequest("POST", "/account/totp/disable", strings.NewReader(url.Values{"code": {totpNow(t, setup.Secret, later)}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ri := &reqInfo{session: &auth.Session{User: u}, settings: config.DefaultSettings(), settingsErr: errors.New("database is locked")}
+	r = r.WithContext(context.WithValue(r.Context(), keyReq, ri))
+	rec := httptest.NewRecorder()
+	hs.srv.totpDisable(rec, r)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("disable: %d", rec.Code)
+	}
+	if got, _ := hs.srv.Auth.UserByID(ctx, id); !got.HasTOTP() || hs.audited("user.totp.disable") {
+		t.Fatal("TOTP turned off while the settings could not be read")
 	}
 }
