@@ -116,6 +116,39 @@ func TestTOTPSignIn(t *testing.T) {
 	}
 }
 
+// A sign-in waiting for its code ends when an admin resets the password
+// in the meantime: the old password no longer leads to a session.
+func TestTOTPSignInEndsWithPasswordReset(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	u, _ := hs.srv.Auth.UserByEmail(ctx, "operator@example.test")
+	pw := "correct horse battery staple 42"
+	if err := hs.srv.Auth.SetPassword(ctx, u.ID, pw); err != nil {
+		t.Fatal(err)
+	}
+	setup, _ := hs.srv.Auth.BeginTOTP(u, "tlswatch")
+	codes, err := hs.srv.Auth.ConfirmTOTP(ctx, u, setup.Sealed, totpNow(t, setup.Secret, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrfC := cookieNamed(hs.req("GET", "/login", nil), csrfCookie)
+	rec := hs.req("POST", "/login", url.Values{"email": {u.Email}, "password": {pw}, "csrf": {csrfC.Value}}, csrfC)
+	mfa := cookieNamed(rec, mfaCookie)
+	if mfa == nil {
+		t.Fatalf("password: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if err := hs.srv.Auth.SetPassword(ctx, u.ID, "a different horse battery 43"); err != nil {
+		t.Fatal(err)
+	}
+	rec = hs.req("POST", "/login/code", url.Values{"code": {codes[0]}, "csrf": {csrfC.Value}}, mfa, csrfC)
+	if rec.Header().Get("Location") != "/login?error=expired" || cookieNamed(rec, sessionCookie) != nil {
+		t.Fatalf("code after a password reset: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if n, _ := hs.srv.Auth.RecoveryCodesLeft(ctx, u.ID); n != auth.RecoveryCodes {
+		t.Fatalf("recovery code spent: %d left", n)
+	}
+}
+
 // A role an admin requires TOTP for sets it up before anything else; the
 // setup page shows a QR code, and confirming shows the recovery codes once.
 func TestTOTPRequiredAndSetup(t *testing.T) {
