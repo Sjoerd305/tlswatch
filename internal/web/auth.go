@@ -397,6 +397,14 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Core.Audit(r.Context(), d.User.Email, "user.password", "user "+d.User.Email, "password set via one-time link")
 	_ = s.Auth.DeleteUserSessions(r.Context(), d.User.ID)
+	// The link replaces only the password: an account with TOTP still
+	// gives its code before it gets a session, as at /login.
+	if d.User.HasTOTP() {
+		https := info(r).https
+		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(d.User.ID, "/"), "/", 300)
+		http.Redirect(w, r, "/login/code", http.StatusSeeOther)
+		return
+	}
 	s.startSession(w, r, d.User, "/")
 }
 
