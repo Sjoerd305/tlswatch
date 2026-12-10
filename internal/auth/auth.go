@@ -107,7 +107,18 @@ type Service struct {
 	mu        sync.Mutex
 	discovery map[string]cachedDiscovery // by issuer
 	ipFails   map[string][]int64
+	ipPending map[string]int         // sign-in attempts by address being checked now
 	phantom   map[string]phantomLock // lockout of e-mail addresses without a local account
+
+	attemptMu sync.Mutex
+	attempts  map[int64]pendingAttempts // sign-in attempts by account being checked now
+}
+
+// pendingAttempts counts the sign-in attempts of an account whose password
+// or code is being checked and whose failure is not counted yet; trusted
+// are those from the address of the last good sign-in.
+type pendingAttempts struct {
+	all, trusted int
 }
 
 // phantomLock mirrors users.failed_count and locked_until for an address
@@ -400,14 +411,15 @@ func boolInt(b bool) int {
 // whether the account exists returns ErrInvalidCredentials.
 func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error) {
 	now := s.now()
-	if s.ipBlocked(ip, now) {
+	releaseIP, ok := s.reserveIP(ip, now)
+	if !ok {
 		return User{}, ErrLocked
 	}
+	defer releaseIP()
 	// Addresses are stored lower-cased; the sign-in form may not be.
 	email = strings.ToLower(strings.TrimSpace(email))
-	row := s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed FROM users WHERE email = ?", email)
-	var lk lockState
-	u, hash, err := scanUser(row, &lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed)
+	row := s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+" FROM users WHERE email = ?", email)
+	u, hash, err := scanUser(row)
 	if errors.Is(err, ErrNotFound) || (err == nil && (u.Method != MethodLocal || hash == "")) {
 		VerifyPassword(dummyHash(), pw)
 		s.ipFail(ip, now)
@@ -416,10 +428,18 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	if err != nil {
 		return User{}, err
 	}
-	if lk.lockedUntil > now && !lk.spares(ip) {
+	release, err := s.reserveAttempt(ctx, u.ID, ip, now)
+	if errors.Is(err, ErrLocked) {
 		VerifyPassword(dummyHash(), pw)
-		return User{}, ErrLocked
 	}
+	if errors.Is(err, ErrNotFound) {
+		VerifyPassword(dummyHash(), pw)
+		return User{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return User{}, err
+	}
+	defer release()
 	if !VerifyPassword(hash, pw) {
 		s.ipFail(ip, now)
 		return User{}, s.countFailure(ctx, u.ID, ip, now, ErrInvalidCredentials)
@@ -451,6 +471,58 @@ type lockState struct {
 // itself reach hardMaxFailures.
 func (l lockState) spares(ip string) bool {
 	return ip != "" && ip == l.lastGoodIP && l.trustedFailed < hardMaxFailures
+}
+
+// reserveAttempt claims one attempt of an account before its password or
+// code is checked, and returns ErrLocked when the account is locked for ip
+// or when the attempts already being checked would use up what is left
+// before the next lock. Without it, requests sent at the same time would
+// all read the lock before any of their failures was counted. release
+// must be called once the attempt's failure is counted, or it succeeded.
+func (s *Service) reserveAttempt(ctx context.Context, id int64, ip string, now int64) (release func(), err error) {
+	s.attemptMu.Lock()
+	defer s.attemptMu.Unlock()
+	var failed int
+	var lk lockState
+	if err := s.DB.R.QueryRowContext(ctx, "SELECT failed_count, locked_until, last_good_ip, trusted_failed FROM users WHERE id = ?", id).
+		Scan(&failed, &lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	p := s.attempts[id]
+	trusted := ip != "" && ip == lk.lastGoodIP
+	// The last good address is spared as far as its own failures, those
+	// being checked included, stay under the hard cap; past it, and from
+	// any other address, the lock applies and the attempts being checked
+	// count as failures already.
+	spared := trusted && lk.trustedFailed+p.trusted < hardMaxFailures
+	if !spared && (lk.lockedUntil > now || p.all >= maxFailures-failed%maxFailures) {
+		return nil, ErrLocked
+	}
+	p.all++
+	if trusted {
+		p.trusted++
+	}
+	if s.attempts == nil {
+		s.attempts = map[int64]pendingAttempts{}
+	}
+	s.attempts[id] = p
+	return func() {
+		s.attemptMu.Lock()
+		defer s.attemptMu.Unlock()
+		p := s.attempts[id]
+		p.all--
+		if trusted {
+			p.trusted--
+		}
+		if p.all <= 0 {
+			delete(s.attempts, id)
+		} else {
+			s.attempts[id] = p
+		}
+	}, nil
 }
 
 // countFailure counts a failed sign-in of an account, password or code
@@ -520,13 +592,30 @@ func (s *Service) phantomFail(email string, now int64) error {
 	return ErrInvalidCredentials
 }
 
-func (s *Service) ipBlocked(ip string, now int64) bool {
+// reserveIP claims one sign-in attempt for ip before the password or code
+// is checked, and reports false when the failures in the window and the
+// attempts being checked now reach the limit. release must be called once
+// the attempt's failure is counted, or it succeeded.
+func (s *Service) reserveIP(ip string, now int64) (release func(), ok bool) {
 	if ip == "" {
-		return false
+		return func() {}, true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.pruneIP(ip, now)) >= ipMaxFailures
+	if len(s.pruneIP(ip, now))+s.ipPending[ip] >= ipMaxFailures {
+		return nil, false
+	}
+	if s.ipPending == nil {
+		s.ipPending = map[string]int{}
+	}
+	s.ipPending[ip]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.ipPending[ip]--; s.ipPending[ip] <= 0 {
+			delete(s.ipPending, ip)
+		}
+	}, true
 }
 
 func (s *Service) ipFail(ip string, now int64) {
