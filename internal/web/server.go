@@ -76,6 +76,7 @@ const (
 	oidcCookie    = "tlswatch_oidc"
 	mfaCookie     = "tlswatch_mfa" // a sign-in waiting for its TOTP code
 	flashCookie   = "tlswatch_flash"
+	deviceCookie  = "tlswatch_device" // a browser that signed in before, spared by the lockout
 )
 
 type ctxKey int
@@ -496,6 +497,29 @@ func (s *Server) preCSRF(w http.ResponseWriter, r *http.Request) string {
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, raw string) {
 	https := info(r).https
 	setCookie(w, https, cookieName(sessionCookie, https), raw, "/", 0)
+}
+
+// deviceToken is the device token the browser presents, or "".
+func deviceToken(r *http.Request) string {
+	if c, err := readCookie(r, deviceCookie, info(r).https); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// rememberDevice gives the browser a device token after a completed local
+// sign-in or password change, so a lockout of the account caused from
+// elsewhere does not apply to it. Single sign-on accounts get none.
+func (s *Server) rememberDevice(w http.ResponseWriter, r *http.Request, u auth.User) {
+	if u.Method != auth.MethodLocal {
+		return
+	}
+	tok, err := s.Auth.SealDevice(r.Context(), u.ID)
+	if err != nil || tok == "" {
+		return
+	}
+	https := info(r).https
+	setCookie(w, https, cookieName(deviceCookie, https), tok, "/", int(auth.DeviceTTL/time.Second))
 }
 
 func (s *Server) clearCookie(w http.ResponseWriter, name string, ri *reqInfo) {

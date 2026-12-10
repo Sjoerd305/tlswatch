@@ -244,3 +244,26 @@ func TestReencryptTOTP(t *testing.T) {
 		t.Fatal("unreadable secret kept")
 	}
 }
+
+// The code step of a sign-in from a known browser is spared a lockout
+// caused from elsewhere, like the password step.
+func TestCodeLockoutSparesKnownDevice(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "a@example.nl", authz.Admin)
+	key, _ := enableTOTP(t, s, u)
+	dev, _ := s.SealDevice(ctx, u.ID)
+	for i := 0; i < maxFailures; i++ {
+		_, _ = s.Login(ctx, "a@example.nl", "wrong", "203.0.113.9")
+	}
+	if _, err := s.LoginDevice(ctx, "a@example.nl", goodPW, "198.51.100.7", dev); !errors.Is(err, ErrSecondFactor) {
+		t.Fatalf("password from the known browser: %v", err)
+	}
+	code := totpCode(key, s.Now().Unix()/totpPeriod+1)
+	if _, _, err := s.LoginCode(ctx, u.ID, code, "198.51.100.7"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("code without the device token: %v", err)
+	}
+	if _, _, err := s.LoginCodeDevice(ctx, u.ID, code, "198.51.100.7", dev); err != nil {
+		t.Fatalf("code from the known browser: %v", err)
+	}
+}

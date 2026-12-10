@@ -253,6 +253,12 @@ func normalizeCode(code string) string {
 // counts towards the lockout like a wrong password. recovery reports that
 // a recovery code was used, and was spent.
 func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u User, recovery bool, err error) {
+	return s.LoginCodeDevice(ctx, id, code, ip, "")
+}
+
+// LoginCodeDevice is LoginCode from a browser that presents device, the
+// token SealDevice gave it after an earlier sign-in, or "".
+func (s *Service) LoginCodeDevice(ctx context.Context, id int64, code, ip, device string) (u User, recovery bool, err error) {
 	now := s.now()
 	if s.ipBlocked(ip, now) {
 		return User{}, false, ErrLocked
@@ -260,7 +266,8 @@ func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u U
 	var lastStep int64
 	var sealed []byte
 	var lk lockState
-	u, _, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
+	var hash string
+	u, hash, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
 		&lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed, &sealed, &lastStep)
 	if errors.Is(err, ErrNotFound) || err == nil && (!u.Enabled || u.Method != MethodLocal || !u.HasTOTP()) {
 		// Changed since the password was checked: start again.
@@ -269,6 +276,7 @@ func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u U
 	if err != nil {
 		return User{}, false, err
 	}
+	lk.knownDevice = s.knownDevice(device, u.ID, hash)
 	if lk.lockedUntil > now && !lk.spares(ip) {
 		return User{}, false, ErrLocked
 	}
@@ -278,7 +286,7 @@ func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u U
 	}
 	if !ok {
 		s.ipFail(ip, now)
-		return User{}, false, s.countFailure(ctx, u.ID, ip, now, ErrInvalidCode)
+		return User{}, false, s.countFailure(ctx, u.ID, ip, lk.knownDevice, now, ErrInvalidCode)
 	}
 	if err := s.signedIn(ctx, u.ID, ip); err != nil {
 		return User{}, false, err

@@ -399,6 +399,12 @@ func boolInt(b bool) int {
 // Login checks a local e-mail and password. Every failure that could reveal
 // whether the account exists returns ErrInvalidCredentials.
 func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error) {
+	return s.LoginDevice(ctx, email, pw, ip, "")
+}
+
+// LoginDevice is Login from a browser that presents device, the token
+// SealDevice gave it after an earlier sign-in, or "".
+func (s *Service) LoginDevice(ctx context.Context, email, pw, ip, device string) (User, error) {
 	now := s.now()
 	if s.ipBlocked(ip, now) {
 		return User{}, ErrLocked
@@ -416,13 +422,14 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	if err != nil {
 		return User{}, err
 	}
+	lk.knownDevice = s.knownDevice(device, u.ID, hash)
 	if lk.lockedUntil > now && !lk.spares(ip) {
 		VerifyPassword(dummyHash(), pw)
 		return User{}, ErrLocked
 	}
 	if !VerifyPassword(hash, pw) {
 		s.ipFail(ip, now)
-		return User{}, s.countFailure(ctx, u.ID, ip, now, ErrInvalidCredentials)
+		return User{}, s.countFailure(ctx, u.ID, ip, lk.knownDevice, now, ErrInvalidCredentials)
 	}
 	if !u.Enabled {
 		return User{}, ErrInvalidCredentials
@@ -442,27 +449,35 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 type lockState struct {
 	lockedUntil   int64
 	lastGoodIP    string // the address of the last good sign-in
-	trustedFailed int    // failures in a row from that address
+	trustedFailed int    // failures in a row from a spared source
+	knownDevice   bool   // the attempt comes from a browser SealDevice vouched for
 }
 
-// spares reports whether a lock does not apply to ip: the address of the
-// last good sign-in is spared, so failures from elsewhere, however many,
-// cannot lock the owner out, until the failures in a row from that address
-// itself reach hardMaxFailures.
+// trusted reports whether the attempt comes from a source the lockout
+// spares: the address of the last good sign-in, or a browser that signed
+// in to the account before (a device token, from any address).
+func (l lockState) trusted(ip string) bool {
+	return l.knownDevice || ip != "" && ip == l.lastGoodIP
+}
+
+// spares reports whether a lock does not apply to an attempt from ip:
+// failures from elsewhere, however many, cannot lock the owner out of a
+// trusted source, until the failures in a row from trusted sources
+// themselves reach hardMaxFailures.
 func (l lockState) spares(ip string) bool {
-	return ip != "" && ip == l.lastGoodIP && l.trustedFailed < hardMaxFailures
+	return l.trusted(ip) && l.trustedFailed < hardMaxFailures
 }
 
 // countFailure counts a failed sign-in of an account, password or code
-// alike, and returns ErrLocked when it locks the account for ip, otherwise
-// wrong.
-func (s *Service) countFailure(ctx context.Context, id int64, ip string, now int64, wrong error) error {
+// alike, and returns ErrLocked when it locks the account for ip (and a
+// known device, when known), otherwise wrong.
+func (s *Service) countFailure(ctx context.Context, id int64, ip string, known bool, now int64, wrong error) error {
 	var failed int
-	var lk lockState
+	lk := lockState{knownDevice: known}
 	// Counted in one statement, so attempts in parallel all count; a
-	// failure from the last good address also counts towards its own cap.
-	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1, trusted_failed = trusted_failed + (? != '' AND last_good_ip = ?) WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed",
-		ip, ip, id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
+	// failure from a trusted source also counts towards their own cap.
+	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1, trusted_failed = trusted_failed + (? OR (? != '' AND last_good_ip = ?)) WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed",
+		boolInt(known), ip, ip, id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
 		return err
 	}
 	if failed%maxFailures == 0 {
@@ -475,7 +490,7 @@ func (s *Service) countFailure(ctx context.Context, id int64, ip string, now int
 			return ErrLocked
 		}
 	}
-	if lk.trustedFailed >= hardMaxFailures && ip == lk.lastGoodIP {
+	if lk.trustedFailed >= hardMaxFailures && lk.trusted(ip) {
 		return ErrLocked
 	}
 	return wrong
