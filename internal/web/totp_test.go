@@ -290,3 +290,58 @@ func TestOIDCSignInWeb(t *testing.T) {
 		t.Fatal("users list does not name the provider")
 	}
 }
+
+// A callback with a replayed state and a junk code, or on a provider that
+// is not configured, is only logged; a refusal of an account the provider
+// vouched for is audited.
+func TestSSORefusalAuditedOnlyAfterToken(t *testing.T) {
+	hs := newHarness(t)
+	var claims map[string]any
+	var idp *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": idp.URL, "authorization_endpoint": idp.URL + "/auth", "token_endpoint": idp.URL + "/token"})
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.PostForm.Get("code") != "good" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		b, _ := json.Marshal(claims)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer",
+			"id_token": "e30." + base64.RawURLEncoding.EncodeToString(b) + ".sig"})
+	})
+	idp = httptest.NewTLSServer(mux)
+	defer idp.Close()
+	hs.srv.Auth.HTTPClient = idp.Client()
+	f := url.Values{"section": {"oidc"}, "oidc_name": {"Keycloak"}, "oidc_issuer": {idp.URL}, "oidc_client_id": {"cid"}, "oidc_client_secret": {"cs"}}
+	if rec := hs.do(authz.Admin, "POST", "/settings/signin", f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	refused := func() int { return hs.count("SELECT COUNT(*) FROM audit WHERE action = 'user.signin.refused'") }
+	state := cookieNamed(hs.req("GET", "/auth/oidc", nil), oidcCookie)
+	sealed, _ := hs.srv.Auth.OpenState(state.Value)
+	for i := 0; i < 5; i++ {
+		rec := hs.req("GET", "/auth/oidc/callback?code=junk&state="+url.QueryEscape(sealed.State), nil, state)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login?error=oidc" {
+			t.Fatalf("junk code: %d %s", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	// The same cookie on the callback of Google, which is not configured.
+	hs.req("GET", "/auth/google/callback?code=junk&state="+url.QueryEscape(sealed.State), nil, state)
+	if n := refused(); n != 0 {
+		t.Fatalf("%d audit rows for refusals anyone can make", n)
+	}
+	claims = map[string]any{"iss": idp.URL, "sub": "1", "aud": "cid", "exp": time.Now().Add(time.Hour).Unix(), "nonce": sealed.Nonce,
+		"email": "stranger@example.test"}
+	if rec := hs.req("GET", "/auth/oidc/callback?code=good&state="+url.QueryEscape(sealed.State), nil, state); cookieNamed(rec, sessionCookie) != nil {
+		t.Fatal("signed in without an account")
+	}
+	if n := refused(); n != 1 {
+		t.Fatalf("%d audit rows for a refused account, want 1", n)
+	}
+}

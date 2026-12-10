@@ -189,11 +189,19 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u auth.Use
 	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
 }
 
+// lockAuditWindow is how long after an audited lockout of an account
+// further refusals because of a lock are only logged; it is the length of
+// a lock.
+const lockAuditWindow = 15 * time.Minute
+
 // auditFailedSignIn records a refused password or code for an account that
 // exists, with the address it came from, so a lockout and what led to it
 // can be traced in the audit log. Attempts for an address without an
 // account are only logged: anyone can make those, and the audit log is
-// kept for a year.
+// kept for a year. For the same reason a refusal because of a lock is
+// audited once per account per lockAuditWindow: the lock stops the
+// password checks, so further requests cost nothing to send and record
+// nothing new.
 func (s *Server) auditFailedSignIn(r *http.Request, email string, err error) {
 	u, uerr := s.Auth.UserByEmail(r.Context(), email)
 	if uerr != nil {
@@ -201,11 +209,35 @@ func (s *Server) auditFailedSignIn(r *http.Request, email string, err error) {
 	}
 	why := "wrong password or code"
 	if errors.Is(err, auth.ErrLocked) {
+		if !s.firstLockAudit(u.ID) {
+			return
+		}
 		why = "locked after too many failed attempts"
 	} else if errors.Is(err, auth.ErrInvalidCode) {
 		why = "wrong code"
 	}
 	s.Core.Audit(r.Context(), u.Email, "user.signin.failed", "user "+u.Email, fmt.Sprintf("%s; ip=%s", why, info(r).ip))
+}
+
+// firstLockAudit reports whether a refusal of account id because of a lock
+// is to be audited, and if so holds off the next one for lockAuditWindow.
+func (s *Server) firstLockAudit(id int64) bool {
+	now := s.now()
+	s.lockAuditMu.Lock()
+	defer s.lockAuditMu.Unlock()
+	if now.Before(s.lockAudits[id]) {
+		return false
+	}
+	if s.lockAudits == nil {
+		s.lockAudits = map[int64]time.Time{}
+	}
+	for k, until := range s.lockAudits {
+		if !now.Before(until) {
+			delete(s.lockAudits, k)
+		}
+	}
+	s.lockAudits[id] = now.Add(lockAuditWindow)
+	return true
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -269,9 +301,11 @@ func (s *Server) ssoCallback(provider string) http.HandlerFunc {
 		}
 		if err != nil {
 			s.Log.Warn("single sign-on refused", "provider", provider, "err", safeLogError(r, err), "ip", info(r).ip)
-			// A forged or expired state is noise anyone can make; a refusal
-			// after the provider answered is worth tracing.
-			if !errors.Is(err, auth.ErrTokenInvalid) {
+			// Only a refusal of an account the provider vouched for (a
+			// valid ID token) is worth tracing. A forged or replayed state,
+			// a junk code or a provider that is not configured is noise
+			// anyone can make, and the audit log is kept for a year.
+			if errors.Is(err, auth.ErrNotAllowed) || errors.Is(err, auth.ErrOtherSubject) {
 				msg := err.Error()
 				if len(msg) > 200 {
 					msg = strings.ToValidUTF8(msg[:200], "")
