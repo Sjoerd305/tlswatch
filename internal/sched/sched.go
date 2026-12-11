@@ -98,7 +98,11 @@ type Scheduler struct {
 	// missing channel is logged once, not every minute of the catch-up.
 	digestWarned string
 
-	base context.Context // Run's context: scans end with it
+	base  context.Context        // Run's context: scans end with it
+	scans map[int64]*runningScan // by scan ID
+	// creating has the scans RunScan is recording; closed when each is
+	// in scans or was refused.
+	creating map[chan struct{}]bool
 
 	statMu    sync.Mutex
 	lastLoop  time.Time
@@ -111,6 +115,8 @@ func (s *Scheduler) init() {
 		s.byID = map[int64]*item{}
 		s.inflight = map[int64]chan struct{}{}
 		s.fails = map[int64]int{}
+		s.scans = map[int64]*runningScan{}
+		s.creating = map[chan struct{}]bool{}
 		s.held = map[int64]map[int64]bool{}
 		s.wake = make(chan struct{}, 1)
 		s.reload = make(chan struct{}, 1)
@@ -266,25 +272,20 @@ func (s *Scheduler) workers(ctx context.Context) int {
 	return n
 }
 
-// ErrPaused is returned by CheckNow while a restore runs.
+// ErrPaused is returned by CheckNow and RunScan while a restore runs.
 var ErrPaused = errors.New("checks are paused while a backup is restored")
 
-// Pause stops starting checks and housekeeping, and waits until the running
-// ones have finished, so the database can be replaced under them. After a
-// nil return, Resume ends it.
+// Pause stops starting checks, scans and housekeeping, waits until the
+// running checks have finished and then stops the running scans, which can
+// take hours, so the database can be replaced under them. After a nil
+// return, Resume ends it.
 func (s *Scheduler) Pause(ctx context.Context) error {
 	s.init()
 	s.mu.Lock()
 	s.paused = true
 	s.mu.Unlock()
 	for {
-		s.mu.Lock()
-		var wait chan struct{}
-		for _, done := range s.inflight {
-			wait = done
-			break
-		}
-		s.mu.Unlock()
+		wait := s.pauseWait()
 		if wait == nil {
 			break
 		}
@@ -298,6 +299,27 @@ func (s *Scheduler) Pause(ctx context.Context) error {
 		}
 	}
 	s.hk.Lock()
+	return nil
+}
+
+// pauseWait returns the end of something a pause still has to wait for, nil
+// when nothing runs. Scans come last, so a pause that gives up waiting for a
+// check has stopped none.
+func (s *Scheduler) pauseWait() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, done := range s.inflight {
+		return done
+	}
+	for done := range s.creating {
+		return done
+	}
+	for _, run := range s.scans {
+		run.cancel(errRestore)
+	}
+	for _, run := range s.scans {
+		return run.done
+	}
 	return nil
 }
 

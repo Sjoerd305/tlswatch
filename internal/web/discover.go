@@ -119,24 +119,26 @@ func (s *Server) discoverStart(w http.ResponseWriter, r *http.Request) {
 		d.In.Rate = n
 	}
 	email := user(r).Email
-	var sc core.Scan
-	var addrs []netip.Addr
-	var err error
-	if d.Repeat != "" {
-		var id int64
-		if id, err = s.Core.SaveScanSchedule(r.Context(), 0, scheduleInput(r, d.In), email); err == nil {
-			var sch core.ScanSchedule
-			if sch, err = s.Core.ScanSchedule(r.Context(), id); err == nil {
-				sc, addrs, err = s.Core.StartScheduledScan(r.Context(), sch, email)
-				if errors.Is(err, core.ErrScanBusy) {
-					// The schedule is saved; its first run waits for the slot.
-					s.back(w, r, fmt.Sprintf("/targets/discover/schedules/%d", id), "Schedule saved. A scan is already running from there, so the first run is the next scheduled one.", "info")
-					return
-				}
-			}
+	var schedule int64
+	sc, err := s.Sched.RunScan(func() (core.Scan, []netip.Addr, error) {
+		if d.Repeat == "" {
+			return s.Core.CreateScan(r.Context(), d.In, email)
 		}
-	} else {
-		sc, addrs, err = s.Core.CreateScan(r.Context(), d.In, email)
+		id, err := s.Core.SaveScanSchedule(r.Context(), 0, scheduleInput(r, d.In), email)
+		if err != nil {
+			return core.Scan{}, nil, err
+		}
+		schedule = id
+		sch, err := s.Core.ScanSchedule(r.Context(), id)
+		if err != nil {
+			return core.Scan{}, nil, err
+		}
+		return s.Core.StartScheduledScan(r.Context(), sch, email)
+	})
+	if schedule != 0 && errors.Is(err, core.ErrScanBusy) {
+		// The schedule is saved; its first run waits for the slot.
+		s.back(w, r, fmt.Sprintf("/targets/discover/schedules/%d", schedule), "Schedule saved. A scan is already running from there, so the first run is the next scheduled one.", "info")
+		return
 	}
 	if err != nil {
 		if msg, ok := s.formError(w, r, err); ok {
@@ -145,7 +147,6 @@ func (s *Server) discoverStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.Sched.StartScan(sc, addrs)
 	http.Redirect(w, r, fmt.Sprintf("/scans/%d", sc.ID), http.StatusSeeOther)
 }
 
@@ -264,14 +265,15 @@ func (s *Server) scheduleRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scan, addrs, err := s.Core.StartScheduledScan(r.Context(), sc, user(r).Email)
+	scan, err := s.Sched.RunScan(func() (core.Scan, []netip.Addr, error) {
+		return s.Core.StartScheduledScan(r.Context(), sc, user(r).Email)
+	})
 	if err != nil {
 		if msg, ok := s.formError(w, r, err); ok {
 			s.back(w, r, fmt.Sprintf("/targets/discover/schedules/%d", sc.ID), msg, "warn")
 		}
 		return
 	}
-	s.Sched.StartScan(scan, addrs)
 	http.Redirect(w, r, fmt.Sprintf("/scans/%d", scan.ID), http.StatusSeeOther)
 }
 
@@ -342,6 +344,24 @@ func (s *Server) scanPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "targets-scan", &Page{Title: "Scan", Nav: "targets", Data: d, Live: sc.State == core.ScanRunning})
 }
 
+// scanStop stops a running scan; its page then lists what it found.
+func (s *Server) scanStop(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, http.StatusNotFound, "No such scan.")
+		return
+	}
+	if _, err := s.Core.Scan(r.Context(), id); err != nil {
+		s.failErr(w, r, err, "No such scan; scans are kept for 7 days.")
+		return
+	}
+	notice := ""
+	if !s.Sched.StopScan(r.Context(), id, user(r).Email) {
+		notice = "The scan had already ended."
+	}
+	s.back(w, r, fmt.Sprintf("/scans/%d", id), notice, "info")
+}
+
 // scanAdd hands the ticked results to Add many: one line per endpoint,
 // with the protocol of its port and, when the first name in the
 // certificate resolves to the address, that name as the server name.
@@ -392,22 +412,39 @@ func (s *Server) lookupHost(ctx context.Context, name string) ([]string, error) 
 	return net.DefaultResolver.LookupHost(ctx, name)
 }
 
+// scanLines looks names up lookupsAtOnce at a time, each for at most
+// lookupTimeout and all of them within lookupsTimeout, so thousands of
+// ticked endpoints neither flood the resolver nor keep the page waiting.
+const (
+	lookupsAtOnce  = 32
+	lookupTimeout  = 2 * time.Second
+	lookupsTimeout = 20 * time.Second
+)
+
 // scanLines writes an Add many line per result. The first DNS name the
 // certificate carries (no wildcard) becomes the server name when it
-// resolves to the address, here on the server; the names are looked up at
-// once, each for at most two seconds.
+// resolves to the address, here on the server; a name not looked up in
+// time is left out.
 func scanLines(ctx context.Context, results []core.ScanResult, lookup func(context.Context, string) ([]string, error)) []string {
 	sni := make([]string, len(results))
+	ctx, cancel := context.WithTimeout(ctx, lookupsTimeout)
+	defer cancel()
+	slots := make(chan struct{}, lookupsAtOnce)
 	var wg sync.WaitGroup
 	for i, res := range results {
 		name := firstName(res)
 		if name == "" {
 			continue
 		}
+		slots <- struct{}{} // freed within lookupTimeout
+		if ctx.Err() != nil {
+			break
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer func() { <-slots }()
+			lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 			defer cancel()
 			addrs, err := lookup(lctx, name)
 			if err != nil {

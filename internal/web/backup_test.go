@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/authz"
+	"github.com/sjoerd305/tlswatch/internal/probe"
 )
 
 const testPassphrase = "correct horse battery"
@@ -184,5 +186,65 @@ func TestSetupRestore(t *testing.T) {
 	rec = hs.upload("/setup/restore", "", csrfC, [][2]string{{"csrf", csrfC.Value}, {"passphrase", testPassphrase}}, file)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || hs.count("SELECT COUNT(*) FROM audit WHERE action = 'backup.restore'") != 1 {
 		t.Fatalf("second setup restore: %d", rec.Code)
+	}
+}
+
+// A restore while a scan runs stops the scan: nothing of it lands on the
+// scan with the same ID in the restored database, and a new scan can start.
+func TestRestoreStopsRunningScan(t *testing.T) {
+	hs := newHarness(t)
+	if _, err := hs.db.W.Exec(`INSERT INTO scans(id, created_at, created_by, ranges, ports, rate, state, total, probed)
+		VALUES(1, ?, 'old@example.test', '10.9.0.0/24', '443', 50, 'done', 254, 254)`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	file := hs.download()
+	if _, err := hs.db.W.Exec("DELETE FROM scans"); err != nil {
+		t.Fatal(err)
+	}
+	started, ended := make(chan struct{}, 1), make(chan struct{}, 1)
+	hs.srv.Sched.Scan = func(ctx context.Context, req probe.ScanRequest) (probe.ScanResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		req.Progress(probe.ScanResult{Probed: 7})
+		ended <- struct{}{}
+		return probe.ScanResult{}, ctx.Err()
+	}
+	start := func(role authz.Role) *httptest.ResponseRecorder {
+		return hs.do(role, "POST", "/targets/discover", url.Values{"ranges": {"10.0.0.0/24"}, "ports": {"443"}}, true)
+	}
+	if rec := start(authz.Operator); rec.Header().Get("Location") != "/scans/1" {
+		t.Fatalf("start: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	<-started
+	rec := hs.upload("/settings/backup/restore", authz.Admin, nil,
+		[][2]string{{"csrf", hs.sess[authz.Admin].csrf}, {"passphrase", testPassphrase}, {"confirm", "1"}}, file)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-ended:
+	default:
+		t.Fatal("the scan still runs after the restore")
+	}
+	if hs.count("SELECT COUNT(*) FROM scans WHERE id = 1 AND created_by = 'old@example.test' AND state = 'done' AND probed = 254") != 1 {
+		t.Fatal("the stopped scan changed the restored one")
+	}
+}
+
+// While a restore runs, starting a scan is refused with the reason and
+// nothing is saved.
+func TestScanRefusedDuringRestore(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	if err := hs.srv.Sched.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer hs.srv.Sched.Resume(ctx, false)
+	rec := hs.do(authz.Operator, "POST", "/targets/discover", url.Values{"ranges": {"10.0.0.0/24"}, "repeat": {"daily"}, "hour": {"3"}}, true)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "A restore is running") {
+		t.Fatalf("start during a restore: %d", rec.Code)
+	}
+	if hs.count("SELECT COUNT(*) FROM scans") != 0 || hs.count("SELECT COUNT(*) FROM scan_schedules") != 0 {
+		t.Fatal("a refused scan was saved")
 	}
 }

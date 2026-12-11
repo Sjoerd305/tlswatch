@@ -81,17 +81,26 @@ if ! id "$NODE_USER" >/dev/null 2>&1; then
 	fi
 	echo "created the system user $NODE_USER"
 fi
+# Stopped whatever its state: a node waiting to be restarted does not
+# count as active, and systemd would start it again during the install.
 if systemctl is-active --quiet tlswatch-node.service 2>/dev/null; then
-	systemctl stop tlswatch-node.service
-	echo "stopped the running node"
+	echo "stopping the running node"
 fi
-mkdir -p "$ROOT$DATA/bin" "$ROOT/etc/systemd/system"
+systemctl stop tlswatch-node.service 2>/dev/null || true
+# An earlier install left the data directory to the node's user, who may
+# have put links in it. Root takes it back before writing into it, and
+# hands it over again only after the enrolment.
+[ ! -L "$ROOT$DATA" ] || die "$DATA is a symbolic link; remove it and run the command again"
+mkdir -p "$ROOT$DATA" "$ROOT/etc/systemd/system"
+chown -hR 0:0 "$ROOT$DATA"
 chmod 0700 "$ROOT$DATA"
+rm -rf "$ROOT$DATA/bin"
+rm -f "$ROOT$DATA/credential.new" "$ROOT$DATA/update.json" "$ROOT$DATA/update-failed.json"
+mkdir "$ROOT$DATA/bin"
 # The binary belongs to the node's user, so the node can update itself.
 install -m 0755 "$TMP/tlswatch" "$ROOT$DATA/bin/tlswatch"
-rm -f "$ROOT$DATA/bin/tlswatch.prev" "$ROOT$DATA/update.json" "$ROOT$DATA/update-failed.json"
 # No link from the PATH: the binary belongs to the node's user, so root
-# must never run it. An earlier install's link goes.
+# must never run it once it is handed over. An earlier install's link goes.
 if [ -L "$ROOT/usr/local/bin/tlswatch" ]; then
 	case "$(readlink "$ROOT/usr/local/bin/tlswatch")" in
 	"$DATA"/*) rm -f "$ROOT/usr/local/bin/tlswatch" ;;
@@ -116,7 +125,8 @@ echo "$DATA/bin/tlswatch; settings in $ENVFILE"
 
 step "Enrolling with $SERVER"
 # The token goes in the environment, not on the command line, where any
-# user on this machine could read it in the process list.
+# user on this machine could read it in the process list. Root runs the
+# binary it just installed, while root still owns the data directory.
 TLSWATCH_NODE_TOKEN="$TOKEN" "$ROOT$DATA/bin/tlswatch" node enrol -server "$SERVER" -data "$ROOT$DATA"
 chown -R "$NODE_USER:$(id -gn "$NODE_USER")" "$ROOT$DATA"
 

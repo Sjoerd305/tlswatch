@@ -175,3 +175,34 @@ func TestKeyCostCapped(t *testing.T) {
 		}
 	}
 }
+
+// A scan that ran while the backup was made is not running after the
+// restore, where it would keep other scans waiting; an ended one is as it was.
+func TestRestoreEndsRunningScans(t *testing.T) {
+	ctx := context.Background()
+	k := key(t, 'a')
+	src := source(t, k, "admin")
+	for _, state := range []string{"running", "done"} {
+		exec(t, src, "INSERT INTO scans(created_at, created_by, ranges, ports, rate, state, total) VALUES(1, 'a@example.test', '10.0.0.0/24', '443', 50, ?, 254)", state)
+	}
+	dst := fileDB(t)
+	res, err := Open(ctx, bytes.NewReader(write(t, src, k)), dst, k, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	if err := dst.Restore(ctx, res.Path, nil); err != nil {
+		t.Fatal(err)
+	}
+	var state, reason string
+	var finished int64
+	if err := dst.R.QueryRow("SELECT state, error, finished_at FROM scans WHERE id = 1").Scan(&state, &reason, &finished); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || reason != "still running when the backup was made" || finished == 0 {
+		t.Errorf("running scan after the restore: %q %q %d", state, reason, finished)
+	}
+	if err := dst.R.QueryRow("SELECT state, error FROM scans WHERE id = 2").Scan(&state, &reason); err != nil || state != "done" || reason != "" {
+		t.Errorf("ended scan after the restore: %v %q %q", err, state, reason)
+	}
+}

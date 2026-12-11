@@ -58,6 +58,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /targets/discover/schedules/{id}/delete", edit(s.scheduleDelete))
 	mux.HandleFunc("GET /scans/{id}", edit(s.scanPage))
 	mux.HandleFunc("POST /scans/{id}/add", edit(s.scanAdd))
+	mux.HandleFunc("POST /scans/{id}/stop", edit(s.scanStop))
 	mux.HandleFunc("POST /targets/bulk", edit(s.bulkSelect))
 	mux.HandleFunc("GET /targets/bulk-edit", edit(s.bulkEditPage))
 	mux.HandleFunc("POST /targets/bulk-edit", edit(s.bulkEdit))

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,7 +178,9 @@ func TestDiscoverSchedule(t *testing.T) {
 	}
 
 	page := hs.do(authz.Operator, "GET", "/targets/discover", nil, false).Body.String()
-	for _, want := range []string{`href="/targets/discover/schedules/1"`, "Office", "daily at 03:00", "Scheduled scans"} {
+	// The Ports field shows the ports an empty one stands for.
+	defaults := strings.ReplaceAll(strings.Trim(fmt.Sprint(probe.DefaultScanPorts), "[]"), " ", ", ")
+	for _, want := range []string{`placeholder="` + defaults + `"`, `href="/targets/discover/schedules/1"`, "Office", "daily at 03:00", "Scheduled scans"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("Discover lacks %q", want)
 		}
@@ -321,5 +324,81 @@ func TestDiscoverNodesOnly(t *testing.T) {
 	settings := hs.do(authz.Admin, "GET", "/settings/general", nil, false).Body.String()
 	if !strings.Contains(settings, `name="server_discovery" value="1" disabled`) || !strings.Contains(settings, "TLSWATCH_SERVER_DISCOVERY") {
 		t.Fatal("the setting does not show as set by the environment")
+	}
+}
+
+// A running scan has a Stop button; after it the page says who stopped the
+// scan and has no button, and stopping again changes nothing.
+func TestStopScan(t *testing.T) {
+	hs := newHarness(t)
+	hs.srv.Sched.Scan = func(ctx context.Context, _ probe.ScanRequest) (probe.ScanResult, error) {
+		<-ctx.Done()
+		return probe.ScanResult{}, ctx.Err()
+	}
+	if rec := hs.do(authz.Operator, "POST", "/targets/discover", url.Values{"ranges": {"10.0.0.0/16"}}, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	const button = `action="/scans/1/stop"`
+	if page := hs.do(authz.Operator, "GET", "/scans/1", nil, false).Body.String(); !strings.Contains(page, button) {
+		t.Fatal("a running scan has no Stop button")
+	}
+	for range 2 {
+		if rec := hs.do(authz.Operator, "POST", "/scans/1/stop", nil, true); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/scans/1" {
+			t.Fatalf("stop: %d %s", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	page := hs.do(authz.Operator, "GET", "/scans/1", nil, false).Body.String()
+	if strings.Contains(page, button) || !strings.Contains(page, "The scan was stopped by ") || strings.Contains(page, "No endpoints found") {
+		t.Fatal("the page does not show the scan as stopped")
+	}
+	if list := hs.do(authz.Operator, "GET", "/targets/discover", nil, false).Body.String(); !strings.Contains(list, ">stopped · 0%</span>") {
+		t.Fatal("recent scans do not show the scan as stopped")
+	}
+	if rec := hs.do(authz.Operator, "POST", "/scans/99/stop", nil, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown scan: %d", rec.Code)
+	}
+}
+
+// The names of many ticked endpoints are looked up a limited number at a
+// time, and every one is looked up.
+func TestScanLinesBoundsLookups(t *testing.T) {
+	results := make([]core.ScanResult, 500)
+	for i := range results {
+		results[i] = core.ScanResult{Address: "10.0.0.1", Port: 443, Protocol: probe.TLS, SubjectCN: fmt.Sprintf("h%d.example.nl", i)}
+	}
+	var now, most atomic.Int64
+	lines := scanLines(context.Background(), results, func(context.Context, string) ([]string, error) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(time.Millisecond)
+		return []string{"10.0.0.1"}, nil
+	})
+	if m := most.Load(); m > lookupsAtOnce || m < 2 {
+		t.Errorf("%d lookups at once, want at most %d", m, lookupsAtOnce)
+	}
+	for i, l := range lines {
+		if want := fmt.Sprintf("sni=h%d.example.nl", i); !strings.Contains(l, want) {
+			t.Fatalf("line %d: %q lacks %q", i, l, want)
+		}
+	}
+}
+
+// Once the time for the lookups is up, the endpoints left are listed without
+// a server name.
+func TestScanLinesStopsLookingUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := make([]core.ScanResult, 100)
+	for i := range results {
+		results[i] = core.ScanResult{Address: "10.0.0.1", Port: 443, Protocol: probe.TLS, SubjectCN: "a.example.nl"}
+	}
+	lines := scanLines(ctx, results, func(context.Context, string) ([]string, error) {
+		t.Error("looked up after the end")
+		return nil, nil
+	})
+	if len(lines) != 100 || lines[99] != "10.0.0.1:443" {
+		t.Fatalf("lines: %d, last %q", len(lines), lines[len(lines)-1])
 	}
 }

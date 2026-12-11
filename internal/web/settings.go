@@ -20,6 +20,7 @@ import (
 	"github.com/sjoerd305/tlswatch/internal/core"
 	"github.com/sjoerd305/tlswatch/internal/db"
 	"github.com/sjoerd305/tlswatch/internal/notify"
+	"github.com/sjoerd305/tlswatch/internal/sched"
 	"github.com/sjoerd305/tlswatch/internal/updatecheck"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
 )
@@ -702,6 +703,9 @@ func (s *Server) userError(r *http.Request, err error) string {
 func (s *Server) formError(w http.ResponseWriter, r *http.Request, err error) (msg string, ok bool) {
 	if msg, ok := usererr.Message(err); ok {
 		return msg, true
+	}
+	if errors.Is(err, sched.ErrPaused) {
+		return "A restore is running; try again shortly.", true
 	}
 	s.serverError(w, r, err)
 	return "", false

@@ -214,7 +214,7 @@
 {{/* finding-subject: the target a finding is on, or its node. frag{P, Item: core.Finding} */}}
 {{define "finding-subject"}}{{$f := .Item}}{{if $f.NodeID}}{{if .P.Can "settings.manage"}}<a href="/settings/nodes/{{$f.NodeID}}" class="ink strong">node {{$f.TargetName}}</a>{{else}}<span class="strong">node {{$f.TargetName}}</span>{{end}}{{else if $f.DomainID}}<a href="/domains/{{$f.DomainID}}" class="ink strong">domain {{$f.TargetName}}</a>{{else if $f.ScheduleID}}{{if .P.Can "targets.edit"}}<a href="/targets/discover/schedules/{{$f.ScheduleID}}" class="ink strong">{{$f.TargetName}}</a>{{else}}<span class="strong">{{$f.TargetName}}</span>{{end}}{{else}}<a href="/targets/{{$f.TargetID}}" class="ink strong">{{$f.TargetName}}</a>{{end}}{{end}}
 
-{{define "scan-state"}}{{if eq .State "running"}}<span class="st sm info">running · {{.Percent}}%</span>{{else if eq .State "failed"}}<span class="st sm crit" title="{{.Error}}">failed</span>{{else}}<span class="st sm ok">done</span>{{end}}{{end}}
+{{define "scan-state"}}{{if eq .State "running"}}<span class="st sm info">running · {{.Percent}}%</span>{{else if eq .State "failed"}}<span class="st sm crit" title="{{.Error}}">failed</span>{{else if eq .State "stopped"}}<span class="st sm off" title="{{.Error}}">stopped · {{.Percent}}%</span>{{else}}<span class="st sm ok">done</span>{{end}}{{end}}
 
 {{/* cmd: a command with a copy button. */}}
 {{define "cmd"}}<div class="cmd"><pre class="pre">{{.}}</pre><button type="button" class="btn btn-xs" data-copy="{{.}}">copy</button></div>{{end}}

@@ -1183,3 +1183,32 @@ func TestSSHOnNode(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Enrolment, which the install script runs as root in a directory the
+// node's user owned, never writes through a link left as credential.new.
+func TestEnrolDoesNotFollowALink(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	c := e.client(t, "v1.2.0")
+	victim := filepath.Join(t.TempDir(), "shadow")
+	if err := os.WriteFile(victim, []byte("root:x:0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, CredentialFile(c.Data)+".new"); err != nil {
+		t.Fatal(err)
+	}
+	_, tok, _ := e.core.CreateNode(ctx, "admin")
+	if _, err := c.Enrol(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "root:x:0\n" {
+		t.Errorf("the link target was written: %q", b)
+	}
+	fi, err := os.Lstat(CredentialFile(c.Data))
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("credential file: %v %v", fi, err)
+	}
+	if err := c.readCredential(); err != nil || c.cred == "" {
+		t.Errorf("credential not readable: %v", err)
+	}
+}

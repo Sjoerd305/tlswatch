@@ -2,11 +2,16 @@
 <div class="crumbs"><a href="/targets">Targets</a><span>/</span><a href="/targets/discover">Discover</a><span>/</span>{{if $sc.ScheduleID}}<a href="/targets/discover/schedules/{{$sc.ScheduleID}}">Schedule</a><span>/</span>{{end}}<span>Scan {{whenTime $p.Loc $p.Now $sc.CreatedAt}}</span></div>
 <div class="page-head">
   <div><h1>Scan of {{join $sc.Ranges ", "}}</h1><span class="summary">From {{if $sc.NodeName}}node {{$sc.NodeName}}{{else}}this server{{end}} · ports {{range $i, $n := $sc.Ports}}{{if $i}}, {{end}}{{$n}}{{end}} · {{$sc.Rate}} connects per second · {{if $sc.ScheduleID}}a run of <a href="/targets/discover/schedules/{{$sc.ScheduleID}}">its schedule</a>{{if ne $sc.CreatedBy "schedule"}}, started by {{$sc.CreatedBy}}{{end}}{{else}}by {{$sc.CreatedBy}}{{end}}</span></div>
+  {{- if eq $sc.State "running"}}
+  <div class="actions row"><form method="post" action="/scans/{{$sc.ID}}/stop" data-confirm="Stop this scan? What it found so far stays; a new scan starts from the beginning.">{{template "csrf" $p.CSRF}}<button type="submit" class="btn btn-danger">Stop</button></form></div>
+  {{- end}}
 </div>
 {{- if eq $sc.State "running"}}
 <div class="notice info" role="status">{{template "notice-icon" "info"}}<div>Scanning: {{$sc.Percent}}% done, {{$sc.Found}} {{plural $sc.Found "endpoint" "endpoints"}} found so far. This page follows the scan.</div></div>
 {{- else if eq $sc.State "failed"}}
-<div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>The scan stopped: {{$sc.Error}}. What it found before that is listed below.</div></div>
+<div class="notice crit" role="alert">{{template "notice-icon" "crit"}}<div>The scan stopped: {{$sc.Error}}. {{if $d.Results}}What it found before that is listed below.{{else}}It had found nothing yet.{{end}}</div></div>
+{{- else if eq $sc.State "stopped"}}
+<div class="notice info" role="status">{{template "notice-icon" "info"}}<div>The scan was {{$sc.Error}} at {{$sc.Percent}}%. {{if $d.Results}}What it found before that is listed below.{{else}}It had found nothing yet.{{end}}</div></div>
 {{- end}}
 <span class="table-foot">{{$sc.Probed}} {{plural $sc.Probed "connect" "connects"}}{{if $sc.Refused}}, {{$sc.Refused}} {{plural $sc.Refused "address" "addresses"}} refused without one (local, or outside the node's allowlist){{end}} · {{$tls := sub (len $d.Results) $d.SSH}}{{$tls}} TLS {{plural $tls "endpoint" "endpoints"}}{{if $d.SSH}} and {{$d.SSH}} SSH {{plural $d.SSH "server" "servers"}}{{end}}, {{$d.New}} without a target</span>
 {{- if $d.Results}}
@@ -43,7 +48,7 @@
   <div class="form-foot"><button type="submit" class="btn btn-primary">Add selected…</button><span class="help" data-bulk-count>0 selected</span><span class="help">Opens Add many with these endpoints; the first name in a certificate becomes the server name when it resolves to the address.</span></div>
   {{- end}}
 </form>
-{{- else if ne $sc.State "running"}}
+{{- else if eq $sc.State "done"}}
 <section class="card"><div class="empty"><span class="h3">No endpoints found</span><span>Nothing in these ranges answered with TLS or SSH on these ports{{if $sc.NodeName}} from node {{$sc.NodeName}}{{end}}.</span></div></section>
 {{- end}}
 {{end}}

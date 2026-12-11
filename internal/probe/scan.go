@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-// Scan limits. A scan is discovery, not a port scanner: a few thousand
-// addresses at a low, fixed rate.
+// Scan limits. A scan is discovery, not a port scanner: at most
+// a /16 at a low, fixed rate.
 const (
-	MaxScanAddresses = 4096 // per scan: a /20
+	MaxScanAddresses = 65536 // per scan: a /16
 	MaxScanPorts     = 16
 	DefaultScanRate  = 50  // connects per second
 	MaxScanRate      = 200 // connects per second
@@ -25,8 +25,8 @@ const (
 
 // DefaultScanPorts are the ports a scan tries when none are given: HTTPS,
 // its common alternative, LDAPS, IMAPS, POP3S, SMTPS, SMTP submission with
-// STARTTLS and SIP over TLS.
-var DefaultScanPorts = []int{443, 8443, 636, 993, 995, 465, 587, 5061}
+// STARTTLS, SIP over TLS and SSH.
+var DefaultScanPorts = []int{443, 8443, 636, 993, 995, 465, 587, 5061, 22}
 
 // ScanProtocol is what a scan speaks first on port: SSH on 22, STARTTLS
 // on the SMTP ports 25 and 587, implicit TLS on any other. An SSH server

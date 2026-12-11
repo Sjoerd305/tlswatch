@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,7 +66,8 @@ func TestScanRunsInChunks(t *testing.T) {
 	if _, _, err := c.CreateScan(ctx, core.ScanInput{Ranges: "10.1.0.0/24"}, "op@example.test"); err != core.ErrScanBusy {
 		t.Fatalf("second scan: %v", err)
 	}
-	s.StartScan(sc, addrs)
+	s.init()
+	s.startScan(sc, addrs)
 	close(release)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -100,8 +103,11 @@ func TestScanRangesAndPorts(t *testing.T) {
 	}{
 		{"10.0.0.0/24", false, false, true},
 		{"10.0.0.0/20", false, false, true},
-		{"10.0.0.0/19", false, false, false}, // more than 4096
-		{"8.8.8.0/24", false, false, false},  // public
+		{"10.0.0.0/16", false, false, true},
+		{"10.0.0.0/16, 10.1.0.0/30", false, false, true},  // 65,534 and 2: the limit
+		{"10.0.0.0/16, 10.1.0.0/29", false, false, false}, // past it
+		{"10.0.0.0/15", false, false, false},
+		{"8.8.8.0/24", false, false, false}, // public
 		{"8.8.8.0/24", true, false, true},
 		{"127.0.0.0/30", true, false, false}, // loopback
 		{"127.0.0.1", true, true, true},
@@ -113,7 +119,7 @@ func TestScanRangesAndPorts(t *testing.T) {
 			t.Errorf("%q public=%v local=%v: %v", tc.in, tc.public, tc.local, err)
 		}
 	}
-	if p, err := core.ParseScanPorts(""); err != nil || len(p) != len(probe.DefaultScanPorts) {
+	if p, err := core.ParseScanPorts(""); err != nil || !slices.Equal(p, probe.DefaultScanPorts) || !slices.Contains(p, 22) {
 		t.Fatalf("default ports: %v %v", p, err)
 	}
 	if _, err := core.ParseScanPorts("443, 70000"); err == nil {
@@ -166,4 +172,134 @@ func TestScanMovesTheStamp(t *testing.T) {
 	if _, n, _ := c.Stamp(ctx); n != pending {
 		t.Fatalf("pending %d after the scan, want %d", n, pending)
 	}
+}
+
+// Stopping a scan ends it as stopped, keeps what it found, cuts the node's
+// or the server's chunk short and lets the next scan start.
+func TestStopScan(t *testing.T) {
+	s, c, _ := setup(t, 0)
+	ctx := context.Background()
+	cert := selfSignedCert(t, "app.internal.example")
+	started := make(chan struct{})
+	s.Scan = func(ctx context.Context, req probe.ScanRequest) (probe.ScanResult, error) {
+		close(started)
+		<-ctx.Done()
+		// As probe.Scan does: the last part is handed over after the end.
+		req.Progress(probe.ScanResult{Probed: 5, Hits: []probe.ScanHit{{IP: "10.0.0.5", Port: 443, Protocol: probe.TLS, Chain: []*x509.Certificate{cert}}}})
+		return probe.ScanResult{}, ctx.Err()
+	}
+	sc, addrs, err := c.CreateScan(ctx, core.ScanInput{Ranges: "10.0.0.0/16", Ports: "443"}, "op@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.init()
+	s.startScan(sc, addrs)
+	<-started
+	if !s.StopScan(ctx, sc.ID, "other@example.test") {
+		t.Fatal("the running scan was not stopped")
+	}
+	got, err := c.Scan(ctx, sc.ID)
+	if err != nil || got.State != core.ScanStopped || got.Error != "stopped by other@example.test" || got.Probed != 5 || got.Found != 1 || got.FinishedAt == 0 {
+		t.Fatalf("scan: %v %+v", err, got)
+	}
+	if a, _ := c.AuditLog(ctx, "scan.stop", 5); len(a) != 1 {
+		t.Fatalf("audit: %+v", a)
+	}
+	if s.StopScan(ctx, sc.ID, "other@example.test") {
+		t.Fatal("an ended scan was stopped again")
+	}
+	if _, _, err := c.CreateScan(ctx, core.ScanInput{Ranges: "10.1.0.0/24"}, "op@example.test"); err != nil {
+		t.Fatalf("next scan: %v", err)
+	}
+}
+
+// A pause stops the running scan and returns once nothing of it is written
+// any more; while it lasts no scan is recorded, and afterwards one can be.
+func TestPauseStopsScans(t *testing.T) {
+	s, c, _ := setup(t, 0)
+	ctx := context.Background()
+	create := func() (core.Scan, []netip.Addr, error) {
+		return c.CreateScan(ctx, core.ScanInput{Ranges: "10.0.0.0/16", Ports: "443"}, "op@example.test")
+	}
+	started := make(chan struct{})
+	s.Scan = func(ctx context.Context, req probe.ScanRequest) (probe.ScanResult, error) {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // open connects winding down
+		req.Progress(probe.ScanResult{Probed: 5})
+		return probe.ScanResult{}, ctx.Err()
+	}
+	sc, err := s.RunScan(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.Pause(pctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Scan(ctx, sc.ID)
+	if err != nil || got.State != core.ScanFailed || got.Error != errRestore.Error() || got.Probed != 5 {
+		t.Fatalf("scan after the pause: %v %+v", err, got)
+	}
+	if _, err := s.RunScan(func() (core.Scan, []netip.Addr, error) {
+		t.Error("a scan was recorded while paused")
+		return core.Scan{}, nil, nil
+	}); !errors.Is(err, ErrPaused) {
+		t.Fatalf("RunScan while paused: %v", err)
+	}
+	s.Resume(ctx, true)
+	s.Scan = func(_ context.Context, req probe.ScanRequest) (probe.ScanResult, error) {
+		return probe.ScanResult{}, nil
+	}
+	if _, err := s.RunScan(create); err != nil {
+		t.Fatalf("RunScan after the pause: %v", err)
+	}
+	s.wg.Wait()
+}
+
+// A scan being recorded when the pause begins is waited for and stopped, so
+// it never starts against the restored database.
+func TestPauseWaitsForScanBeingRecorded(t *testing.T) {
+	s, c, _ := setup(t, 0)
+	ctx := context.Background()
+	s.Scan = func(ctx context.Context, _ probe.ScanRequest) (probe.ScanResult, error) {
+		<-ctx.Done()
+		return probe.ScanResult{}, ctx.Err()
+	}
+	recorded, proceed, ran := make(chan int64, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := s.RunScan(func() (core.Scan, []netip.Addr, error) {
+			sc, addrs, err := c.CreateScan(ctx, core.ScanInput{Ranges: "10.0.0.0/24", Ports: "443"}, "op@example.test")
+			recorded <- sc.ID
+			<-proceed
+			return sc, addrs, err
+		})
+		ran <- err
+	}()
+	id := <-recorded
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := s.Pause(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the pause did not wait for the scan being recorded: %v", err)
+	}
+	paused := make(chan error, 1)
+	go func() { paused <- s.Pause(ctx) }()
+	close(proceed)
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-paused:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pause did not end")
+	}
+	if got, err := c.Scan(ctx, id); err != nil || got.State != core.ScanFailed {
+		t.Fatalf("scan after the pause: %v %+v", err, got)
+	}
+	s.Resume(ctx, false)
 }

@@ -128,7 +128,7 @@ func parseScan(args []string, stderr io.Writer) (scanRun, error) {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: tlswatch scan RANGE... [flags]\n\nScans CIDRs or addresses (at most 4,096 addresses) for TLS endpoints and SSH servers,\nchecks each one as tlswatch check does, and writes an HTML, CSV and JSON report. Exit code: 0 ok,\n1 warning, 2 critical. Only scan networks you own or are allowed to scan.\n\n")
+		fmt.Fprint(stderr, "usage: tlswatch scan RANGE... [flags]\n\nScans CIDRs or addresses (at most 65,536 addresses) for TLS endpoints and SSH servers,\nchecks each one as tlswatch check does, and writes an HTML, CSV and JSON report. Exit code: 0 ok,\n1 warning, 2 critical. Only scan networks you own or are allowed to scan.\n\n")
 		fs.PrintDefaults()
 	}
 	ports := fs.String("ports", "", "ports to try, comma separated, at most 16 (default "+joinPorts(probe.DefaultScanPorts)+")")
