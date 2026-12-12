@@ -234,7 +234,7 @@ func (s *Service) refreshCRL(ctx context.Context, ref crlRef, fetch func(context
 	}
 	var rl *x509.RevocationList
 	if err == nil {
-		rl, err = crl.Check(data, ref.issuer, ref.url)
+		rl, err = crl.Check(data, ref.issuer, ref.url, s.now())
 	}
 	if err == nil && old.FetchedAt > 0 && old.IssuerKey == key && rl.ThisUpdate.Unix() < old.ThisUpdate {
 		err = fmt.Errorf("issued %s, older than the copy held", rl.ThisUpdate.UTC().Format(time.DateOnly))
