@@ -1384,6 +1384,62 @@ func TestTargetFormLifetime(t *testing.T) {
 	}
 }
 
+// onFirstRead runs fn when the handler starts reading the body, after the
+// role check at the start of the request: a revocation during the upload.
+type onFirstRead struct {
+	r    io.Reader
+	fn   func()
+	done bool
+}
+
+func (o *onFirstRead) Read(p []byte) (int, error) {
+	if !o.done {
+		o.done = true
+		o.fn()
+	}
+	return o.r.Read(p)
+}
+
+// An admin who is demoted, disabled or signed out while a restore uploads
+// cannot replace the database when the upload finishes: the role checked at
+// the start of the request is checked again just before the restore.
+func TestRestoreRefusedAfterRevocationDuringUpload(t *testing.T) {
+	for name, revoke := range map[string]string{
+		"demoted":    "UPDATE users SET role = 'operator' WHERE email = 'admin@example.test'",
+		"disabled":   "UPDATE users SET enabled = 0 WHERE email = 'admin@example.test'",
+		"signed out": "DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = 'admin@example.test')",
+		"user gone":  "DELETE FROM users WHERE email = 'admin@example.test'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			hs := newHarness(t)
+			file := hs.download()
+			if _, err := hs.db.W.Exec("UPDATE targets SET name = 'after the backup'"); err != nil {
+				t.Fatal(err)
+			}
+			admin := hs.sess[authz.Admin]
+			body, ct := multipartForm(t, [][2]string{{"csrf", admin.csrf}, {"passphrase", testPassphrase}, {"confirm", "1"}}, file)
+			req := httptest.NewRequest("POST", "/settings/backup/restore", &onFirstRead{r: body, fn: func() {
+				if _, err := hs.db.W.Exec(revoke); err != nil {
+					t.Error(err)
+				}
+			}})
+			req.Header.Set("Content-Type", ct)
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: admin.cookie})
+			rec := httptest.NewRecorder()
+			hs.h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not restored") {
+				t.Fatalf("restore after revocation: %d %s", rec.Code, rec.Body.String())
+			}
+			if hs.count("SELECT COUNT(*) FROM targets WHERE name = 'after the backup'") != 1 {
+				t.Fatal("the database was replaced after the admin was revoked")
+			}
+			if hs.count("SELECT COUNT(*) FROM audit WHERE action = 'backup.restore'") != 0 {
+				t.Fatal("a refused restore was audited")
+			}
+		})
+	}
+}
+
 // Confirming a change finding carries the fingerprint shown; when a check
 // has replaced it since, the confirmation is refused by the form, the bulk
 // form and the API alike.
