@@ -74,6 +74,10 @@ type User struct {
 	// LockedUntil is set by ListUsers: the end of a lockout after too many
 	// failed sign-ins, or 0.
 	LockedUntil int64
+
+	// pwStamp identifies the password hash the user was loaded with, so
+	// a sign-in waiting for its code ends when the password changes.
+	pwStamp string
 }
 
 // HasTOTP reports whether the user signs in with a TOTP code as well.
@@ -152,7 +156,17 @@ func scanUser(r rowScanner, extra ...any) (User, string, error) {
 	u.Role = authz.Role(role)
 	u.Enabled = enabled == 1
 	u.HasPassword = hash != ""
+	u.pwStamp = passwordStamp(hash)
 	return u, hash, err
+}
+
+// passwordStamp is a short fingerprint of a password hash; a new password
+// gives a new stamp.
+func passwordStamp(hash string) string {
+	if hash == "" {
+		return ""
+	}
+	return hashToken("password\x00" + hash)[:32]
 }
 
 // NormalizeEmail validates and lowercases an e-mail address.
@@ -233,9 +247,9 @@ func (s *Service) CountUsers(ctx context.Context) (int, error) {
 }
 
 // UpdateUser changes a user's name, role, method and status. Disabling a
-// user ends their sessions and revokes their API tokens; switching to single sign-on (Google or OpenID
-// Connect) removes the password, TOTP, the sessions and the password
-// links. The last enabled admin can be neither demoted nor disabled.
+// user ends their sessions and revokes their API tokens; switching the
+// login method does the same, and switching to single sign-on (Google or
+// OpenID Connect) also removes the password, TOTP and the password links. The last enabled admin can be neither demoted nor disabled.
 func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role authz.Role, method string, enabled bool) error {
 	if _, err := authz.ParseRole(string(role)); err != nil {
 		return err
@@ -289,8 +303,9 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role au
 		}
 	}
 	// Disabling revokes the API tokens: enabling again does not bring
-	// them back.
-	if !enabled {
+	// them back. So does switching the method: tokens made under the old
+	// credentials must not outlast them.
+	if !enabled || switched {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM api_tokens WHERE user_id = ?", id); err != nil {
 			return err
 		}
