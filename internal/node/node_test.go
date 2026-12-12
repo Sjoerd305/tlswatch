@@ -1220,6 +1220,46 @@ func TestSSHOnNode(t *testing.T) {
 	}
 }
 
+// gatedTransport holds each request until gate is closed, after telling
+// started that it arrived.
+type gatedTransport struct {
+	started chan struct{}
+	gate    chan struct{}
+}
+
+func (g *gatedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case g.started <- struct{}{}:
+	default:
+	}
+	<-g.gate
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// The shared fetch of the release checksums does not end with the request
+// that started it: a client that goes away mid-fetch cannot make the
+// server answer every other caller with its cancellation for a minute.
+func TestReleaseSumsFetchOutlivesCaller(t *testing.T) {
+	e := setup(t)
+	e.release(t, true, map[string][]byte{e.ownAsset(): []byte("binary")})
+	g := &gatedTransport{started: make(chan struct{}, 1), gate: make(chan struct{})}
+	e.disp.HTTP = &http.Client{Transport: g, Timeout: 5 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-g.started
+		cancel()
+		close(g.gate)
+	}()
+	_, _ = e.disp.releaseSum(ctx, "")
+	sum, err := e.disp.releaseSum(context.Background(), e.ownAsset())
+	if err != nil {
+		t.Fatalf("checksums after a caller went away: %v", err)
+	}
+	if want := sha256.Sum256([]byte("binary")); sum != hex.EncodeToString(want[:]) {
+		t.Fatalf("checksum: %s", sum)
+	}
+}
+
 // Enrolment, which the install script runs as root in a directory the
 // node's user owned, never writes through a link left as credential.new.
 func TestEnrolDoesNotFollowALink(t *testing.T) {
