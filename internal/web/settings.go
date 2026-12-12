@@ -1103,7 +1103,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// With TOTP, the right password answers ErrSecondFactor: this session
 	// already passed the code.
-	if _, err := s.Auth.Login(r.Context(), u.Email, r.PostFormValue("current"), info(r).ip); err != nil && !errors.Is(err, auth.ErrSecondFactor) {
+	if _, err := s.Auth.LoginDevice(r.Context(), u.Email, r.PostFormValue("current"), info(r).ip, deviceToken(r)); err != nil && !errors.Is(err, auth.ErrSecondFactor) {
 		fail("The current password is incorrect.")
 		return
 	}
@@ -1139,5 +1139,8 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, raw)
+	// The new password ends the device tokens of the old one; this
+	// browser gets a new one.
+	s.rememberDevice(w, r, u)
 	s.back(w, r, "/account", notice, "ok")
 }

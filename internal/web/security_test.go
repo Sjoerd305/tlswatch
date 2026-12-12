@@ -503,3 +503,44 @@ func TestLoginLockoutOverHTTP(t *testing.T) {
 		t.Fatalf("sign in after the unlock: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A browser that signed in before gets a device cookie and keeps its way
+// in through a lockout caused from another address, even from a new
+// address of its own; a browser without it stays locked out.
+func TestLoginLockoutSparesKnownBrowser(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	u, _ := hs.srv.Auth.UserByEmail(ctx, "operator@example.test")
+	pw := "correct horse battery staple 42"
+	if err := hs.srv.Auth.SetPassword(ctx, u.ID, pw); err != nil {
+		t.Fatal(err)
+	}
+	csrf, _ := hs.signedOutForm("/login")
+	post := func(ip, password string, extra ...*http.Cookie) *httptest.ResponseRecorder {
+		f := url.Values{"email": {"operator@example.test"}, "password": {password}, "csrf": {csrf.Value}}
+		req := httptest.NewRequest("POST", "/login", strings.NewReader(f.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = ip + ":1234"
+		req.AddCookie(csrf)
+		for _, e := range extra {
+			req.AddCookie(e)
+		}
+		rec := httptest.NewRecorder()
+		hs.h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post("10.0.0.1", pw)
+	dev := cookieNamed(rec, deviceCookie)
+	if rec.Code != http.StatusSeeOther || dev == nil || dev.Value == "" || !dev.HttpOnly || dev.MaxAge <= 0 {
+		t.Fatalf("sign-in: %d, device cookie %+v", rec.Code, dev)
+	}
+	for i := 0; i < 5; i++ {
+		post("203.0.113.9", "wrong password "+fmt.Sprint(i))
+	}
+	if rec := post("198.51.100.7", pw); rec.Code != http.StatusUnauthorized || cookieNamed(rec, sessionCookie) != nil {
+		t.Fatalf("a new address without the device cookie: %d", rec.Code)
+	}
+	if rec := post("198.51.100.7", pw, dev); rec.Code != http.StatusSeeOther || cookieNamed(rec, sessionCookie) == nil {
+		t.Fatalf("the known browser from a new address: %d", rec.Code)
+	}
+}

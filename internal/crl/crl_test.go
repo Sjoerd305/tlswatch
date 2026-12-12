@@ -76,14 +76,14 @@ func TestCheck(t *testing.T) {
 	iss, other := newCA(t, "Example CA"), newCA(t, "Other CA")
 	u := "http://crl.example.nl/7.crl"
 
-	rl, err := Check(iss.crl(t, idp(t, u)), iss.cert, u)
+	rl, err := Check(iss.crl(t, idp(t, u)), iss.cert, u, time.Now())
 	if err != nil || len(rl.RevokedCertificateEntries) != 1 || Reason(rl.RevokedCertificateEntries[0].ReasonCode) != "key compromise" {
 		t.Fatalf("partition for this URL: %v %+v", err, rl)
 	}
 	// PEM is accepted too, and a CRL without a distribution point covers
 	// every URL that names it.
 	p := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: iss.crl(t)})
-	if _, err := Check(p, iss.cert, u); err != nil {
+	if _, err := Check(p, iss.cert, u, time.Now()); err != nil {
 		t.Fatalf("pem: %v", err)
 	}
 	for name, c := range map[string]struct {
@@ -96,14 +96,43 @@ func TestCheck(t *testing.T) {
 		"delta":             {iss.crl(t, pkix.Extension{Id: oidDeltaCRLIndicator, Value: []byte{2, 1, 6}}), iss.cert, "a delta CRL"},
 		"garbage":           {[]byte("<html>"), iss.cert, "not a CRL"},
 	} {
-		if _, err := Check(c.data, c.issuer, u); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := Check(c.data, c.issuer, u, time.Now()); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// Same name, another key: the signature does not verify.
 	impostor := newCA(t, "Example CA")
-	if _, err := Check(impostor.crl(t), iss.cert, u); err == nil || !strings.Contains(err.Error(), "signature") {
+	if _, err := Check(impostor.crl(t), iss.cert, u, time.Now()); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Errorf("impostor: %v", err)
+	}
+}
+
+// A validly signed CRL past its next update, or issued after now, is
+// refused, so an old one signed before a leaf was revoked cannot be
+// replayed as the current list (RFC 5280, 6.3.3).
+func TestCheckFreshness(t *testing.T) {
+	iss := newCA(t, "Example CA")
+	u := "http://crl.example.nl/7.crl"
+	data := iss.crl(t) // this update an hour ago, next update in 24 hours
+	now := time.Now()
+	for name, c := range map[string]struct {
+		at   time.Time
+		want string
+	}{
+		"current":                  {now, ""},
+		"just past, within skew":   {now.Add(24*time.Hour + Skew/2), ""},
+		"expired":                  {now.Add(24*time.Hour + Skew + time.Minute), "expired"},
+		"long expired":             {now.Add(30 * 24 * time.Hour), "expired"},
+		"just issued, within skew": {now.Add(-time.Hour - Skew/2), ""},
+		"issued in the future":     {now.Add(-time.Hour - Skew - time.Minute), "issued in the future"},
+	} {
+		_, err := Check(data, iss.cert, u, c.at)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
 	}
 }
 

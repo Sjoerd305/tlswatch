@@ -29,9 +29,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -58,10 +59,16 @@ func main() {
 }
 
 func run(root string, check bool, release, date, notes string) error {
-	logPath := filepath.Join(root, changelog)
+	// Every file this command reads, writes or removes is under the
+	// repository root: os.Root keeps it there.
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
 	switch {
 	case notes != "":
-		text, err := os.ReadFile(logPath)
+		text, err := r.ReadFile(changelog)
 		if err != nil {
 			return err
 		}
@@ -74,7 +81,7 @@ func run(root string, check bool, release, date, notes string) error {
 	case check:
 		return Check(root)
 	}
-	frags, err := Load(root)
+	frags, err := load(r, root)
 	if err != nil {
 		return err
 	}
@@ -89,7 +96,7 @@ func run(root string, check bool, release, date, notes string) error {
 	if len(frags) == 0 {
 		return errors.New("no fragments in " + fragmentDir + ": nothing to release")
 	}
-	text, err := os.ReadFile(logPath)
+	text, err := r.ReadFile(changelog)
 	if err != nil {
 		return err
 	}
@@ -97,11 +104,11 @@ func run(root string, check bool, release, date, notes string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(logPath, []byte(out), 0o644); err != nil {
+	if err := r.WriteFile(changelog, []byte(out), 0o644); err != nil { // #nosec G306 -- a tracked file of the repository, readable like the others
 		return err
 	}
 	for _, f := range frags {
-		if err := os.Remove(filepath.Join(root, fragmentDir, f.Name)); err != nil {
+		if err := r.Remove(path.Join(fragmentDir, f.Name)); err != nil {
 			return err
 		}
 	}
@@ -147,8 +154,16 @@ func Parse(name, text string) ([]string, error) {
 
 // Load reads every fragment of root/changelog.d, newest first.
 func Load(root string) ([]Fragment, error) {
-	dir := filepath.Join(root, fragmentDir)
-	entries, err := os.ReadDir(dir)
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return load(r, root)
+}
+
+func load(r *os.Root, root string) ([]Fragment, error) {
+	entries, err := fs.ReadDir(r.FS(), fragmentDir)
 	if err != nil {
 		return nil, err
 	}
@@ -157,15 +172,16 @@ func Load(root string) ([]Fragment, error) {
 		if e.IsDir() || !isFragment(e.Name()) {
 			continue
 		}
-		text, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		name := path.Join(fragmentDir, e.Name())
+		text, err := r.ReadFile(name)
 		if err != nil {
 			return nil, err
 		}
-		lines, err := Parse(filepath.Join(fragmentDir, e.Name()), string(text))
+		lines, err := Parse(name, string(text))
 		if err != nil {
 			return nil, err
 		}
-		frags = append(frags, Fragment{Name: e.Name(), Lines: lines, Time: addedAt(root, filepath.Join(fragmentDir, e.Name()))})
+		frags = append(frags, Fragment{Name: e.Name(), Lines: lines, Time: addedAt(root, name)})
 	}
 	Sort(frags)
 	return frags, nil
@@ -187,8 +203,8 @@ func Sort(frags []Fragment) {
 
 // addedAt is the commit time of the newest commit that added path, or the
 // current time when no commit has added it yet (or git is not there).
-func addedAt(root, path string) int64 {
-	cmd := exec.Command("git", "log", "-1", "--diff-filter=A", "--format=%ct", "--", path)
+func addedAt(root, name string) int64 {
+	cmd := exec.Command("git", "log", "-1", "--diff-filter=A", "--format=%ct", "--", name) // #nosec G204 -- fixed git command; name is a file of changelog.d, after "--"
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err == nil {
@@ -276,10 +292,15 @@ func hasUnreleased(text string) bool {
 // Check reports a fragment that cannot be read and a line added to
 // CHANGELOG.md under "## Unreleased" instead of in a fragment.
 func Check(root string) error {
-	if _, err := Load(root); err != nil {
+	r, err := os.OpenRoot(root)
+	if err != nil {
 		return err
 	}
-	text, err := os.ReadFile(filepath.Join(root, changelog))
+	defer r.Close()
+	if _, err := load(r, root); err != nil {
+		return err
+	}
+	text, err := r.ReadFile(changelog)
 	if err != nil {
 		return err
 	}
