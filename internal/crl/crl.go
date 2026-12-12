@@ -189,46 +189,90 @@ func Check(data []byte, issuer *x509.Certificate, u string, now time.Time) (*x50
 		case ext.Id.Equal(oidDeltaCRLIndicator):
 			return nil, errors.New("a delta CRL, not a full one")
 		case ext.Id.Equal(oidIssuingDistributionPoint):
-			uris, err := idpURIs(ext.Value)
+			// A CRL that covers only CA certificates, attribute
+			// certificates or some reasons, or one that also lists
+			// certificates of another issuer, is not the full CRL for
+			// the leaf; nor is a partition whose name cannot be matched
+			// to u.
+			p, err := parseIDP(ext.Value)
 			if err != nil {
 				return nil, fmt.Errorf("issuing distribution point: %w", err)
 			}
-			if len(uris) > 0 && !slices.ContainsFunc(uris, func(v string) bool { return sameURL(v, u) }) {
-				return nil, fmt.Errorf("a partition for %s, not for this URL", strings.Join(uris, ", "))
+			if p.scope != "" {
+				return nil, fmt.Errorf("limited in scope (%s), not a full CRL", p.scope)
+			}
+			if p.named && !slices.ContainsFunc(p.uris, func(v string) bool { return sameURL(v, u) }) {
+				if len(p.uris) == 0 {
+					return nil, errors.New("a partition named without a URL, so it cannot be matched to this one")
+				}
+				return nil, fmt.Errorf("a partition for %s, not for this URL", strings.Join(p.uris, ", "))
 			}
 		}
 	}
 	return rl, nil
 }
 
-// idpURIs returns the URIs of an issuing distribution point's full name
-// (RFC 5280, 5.2.5); none when it has no distribution point name.
-func idpURIs(der []byte) ([]string, error) {
+// idpInfo is what Check needs of an issuing distribution point (RFC 5280,
+// 5.2.5).
+type idpInfo struct {
+	named bool     // it names a distribution point
+	uris  []string // the URIs of that name when it is a full name
+	scope string   // what it limits the CRL to, "" for every certificate of the issuer
+}
+
+// parseIDP reads an issuing distribution point. onlyContainsUserCerts
+// does not limit it for a leaf and is ignored.
+func parseIDP(der []byte) (idpInfo, error) {
+	var p idpInfo
 	in := cryptobyte.String(der)
-	var seq, dp, full cryptobyte.String
-	var hasDP, hasFull bool
-	if !in.ReadASN1(&seq, cbasn1.SEQUENCE) ||
-		!seq.ReadOptionalASN1(&dp, &hasDP, cbasn1.Tag(0).Constructed().ContextSpecific()) {
-		return nil, errors.New("malformed")
+	var seq, dp cryptobyte.String
+	if !in.ReadASN1(&seq, cbasn1.SEQUENCE) || !in.Empty() ||
+		!seq.ReadOptionalASN1(&dp, &p.named, cbasn1.Tag(0).Constructed().ContextSpecific()) {
+		return p, errors.New("malformed")
 	}
-	if !hasDP {
-		return nil, nil
-	}
-	if !dp.ReadOptionalASN1(&full, &hasFull, cbasn1.Tag(0).Constructed().ContextSpecific()) {
-		return nil, errors.New("malformed name")
-	}
-	var uris []string
-	for !full.Empty() {
-		var name cryptobyte.String
-		var tag cbasn1.Tag
-		if !full.ReadAnyASN1(&name, &tag) {
-			return nil, errors.New("malformed general name")
+	if p.named && dp.PeekASN1Tag(cbasn1.Tag(0).Constructed().ContextSpecific()) {
+		var full cryptobyte.String
+		if !dp.ReadASN1(&full, cbasn1.Tag(0).Constructed().ContextSpecific()) {
+			return p, errors.New("malformed name")
 		}
-		if tag == cbasn1.Tag(6).ContextSpecific() {
-			uris = append(uris, string(name))
+		for !full.Empty() {
+			var name cryptobyte.String
+			var tag cbasn1.Tag
+			if !full.ReadAnyASN1(&name, &tag) {
+				return p, errors.New("malformed general name")
+			}
+			if tag == cbasn1.Tag(6).ContextSpecific() {
+				p.uris = append(p.uris, string(name))
+			}
 		}
 	}
-	return uris, nil
+	var scopes []string
+	for _, f := range []struct {
+		tag  uint8
+		what string
+	}{{1, ""}, {2, "only CA certificates"}, {3, "only some revocation reasons"}, {4, "indirect"}, {5, "only attribute certificates"}} {
+		var v cryptobyte.String
+		var present bool
+		if !seq.ReadOptionalASN1(&v, &present, cbasn1.Tag(f.tag).ContextSpecific()) {
+			return p, errors.New("malformed")
+		}
+		if !present || f.what == "" {
+			continue
+		}
+		// onlySomeReasons is a bit string, the others a boolean that DER
+		// leaves out when false; a false one written out is tolerated.
+		if f.tag != 3 && len(v) != 1 {
+			return p, errors.New("malformed flag")
+		}
+		if f.tag == 3 || v[0] != 0 {
+			scopes = append(scopes, f.what)
+		}
+	}
+	if !seq.Empty() {
+		return p, errors.New("malformed")
+	}
+	p.scope = strings.Join(scopes, ", ")
+	return p, nil
 }
 
 // sameURL compares two URLs, the scheme and host without regard to case.
