@@ -24,12 +24,25 @@ import (
 // more than a hundred, and the names go into findings and alerts.
 const MaxNames = 100
 
-// capNames returns at most MaxNames names.
-func capNames(names []string) []string {
-	if len(names) > MaxNames {
-		return names[:MaxNames]
+// capNames returns at most MaxNames names. When it has to cut, the names
+// under the watched domain come first, each group in its own order, so
+// filler names placed before them cannot push them out of the CAA judgement.
+func capNames(names []string, domain string, subdomains bool) []string {
+	if len(names) <= MaxNames {
+		return names
 	}
-	return names
+	out := make([]string, 0, MaxNames)
+	for _, n := range names {
+		if len(out) < MaxNames && Under(n, domain, subdomains) {
+			out = append(out, n)
+		}
+	}
+	for _, n := range names {
+		if len(out) < MaxNames && !Under(n, domain, subdomains) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Issuance is one certificate for a watched domain as a log published it.
