@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjoerd305/tlswatch/internal/netguard"
 )
 
 // Protocol is how the TLS session is started on a connection; SSH (see
@@ -714,8 +716,24 @@ func IsPublicIP(ip net.IP) bool {
 	return true
 }
 
-// IsLocalIP reports loopback, link-local and unspecified addresses.
+// IsLocalIP reports loopback, link-local and unspecified addresses, also
+// when one is embedded in a NAT64 or 6to4 address, which a translator on
+// the network may forward to it (see netguard.Embedded).
 func IsLocalIP(ip net.IP) bool {
+	if isLocal(ip) {
+		return true
+	}
+	if a, ok := netip.AddrFromSlice(ip); ok {
+		for _, e := range netguard.Embedded(a) {
+			if isLocal(net.IP(e.AsSlice())) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLocal(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 

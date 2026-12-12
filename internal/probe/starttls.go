@@ -43,6 +43,14 @@ const (
 
 var errTooManyLines = fmt.Errorf("server sent more than %d lines in one reply", maxReplyLines)
 
+// maxReplyText bounds the server's own words that go into an error, which is
+// stored with the observation and shown in the UI, the CLI and alerts.
+const maxReplyText = 200
+
+// replyText is server-sent text made fit for an error message: clipped to
+// maxReplyText bytes, with control and non-ASCII characters replaced.
+func replyText(s string) string { return Printable(s, maxReplyText) }
+
 func readLine(r *bufio.Reader) (string, error) {
 	var line []byte
 	for {
@@ -83,7 +91,7 @@ func readReply(r *bufio.Reader) (int, []string, error) {
 		if len(line) >= 3 && line[:3] == first && (len(line) == 3 || line[3] == ' ') {
 			code, err := strconv.Atoi(first)
 			if err != nil {
-				return 0, lines, fmt.Errorf("unexpected reply %q", line)
+				return 0, lines, fmt.Errorf("unexpected reply %q", replyText(line))
 			}
 			lines = append(lines, strings.TrimSpace(line[3:]))
 			return code, lines, nil
@@ -107,7 +115,7 @@ func smtpStartTLS(conn net.Conn) error {
 		return err
 	}
 	if code != 220 {
-		return fmt.Errorf("SMTP greeting %d %s", code, strings.Join(lines, " "))
+		return fmt.Errorf("SMTP greeting %d %s", code, replyText(strings.Join(lines, " ")))
 	}
 	if err := send(conn, "EHLO tlswatch"); err != nil {
 		return err
@@ -136,7 +144,7 @@ func smtpStartTLS(conn net.Conn) error {
 		return err
 	}
 	if code != 220 {
-		return &notOffered{fmt.Sprintf("STARTTLS refused: %d %s", code, strings.Join(lines, " "))}
+		return &notOffered{fmt.Sprintf("STARTTLS refused: %d %s", code, replyText(strings.Join(lines, " ")))}
 	}
 	return nil
 }
@@ -148,7 +156,7 @@ func ftpStartTLS(conn net.Conn) error {
 		return err
 	}
 	if code != 220 {
-		return fmt.Errorf("FTP greeting %d %s", code, strings.Join(lines, " "))
+		return fmt.Errorf("FTP greeting %d %s", code, replyText(strings.Join(lines, " ")))
 	}
 	if err := send(conn, "AUTH TLS"); err != nil {
 		return err
@@ -158,7 +166,7 @@ func ftpStartTLS(conn net.Conn) error {
 		return err
 	}
 	if code != 234 {
-		return &notOffered{fmt.Sprintf("AUTH TLS refused: %d %s", code, strings.Join(lines, " "))}
+		return &notOffered{fmt.Sprintf("AUTH TLS refused: %d %s", code, replyText(strings.Join(lines, " ")))}
 	}
 	return nil
 }
@@ -170,7 +178,7 @@ func imapStartTLS(conn net.Conn) error {
 		return err
 	}
 	if !strings.HasPrefix(greet, "* OK") && !strings.HasPrefix(greet, "* PREAUTH") {
-		return fmt.Errorf("IMAP greeting %q", greet)
+		return fmt.Errorf("IMAP greeting %q", replyText(greet))
 	}
 	// readTagged returns the untagged lines and the tagged completion line.
 	readTagged := func(tag string) ([]string, string, error) {
@@ -217,7 +225,7 @@ func imapStartTLS(conn net.Conn) error {
 		return err
 	}
 	if !strings.HasPrefix(strings.ToUpper(done), "A2 OK") {
-		return &notOffered{fmt.Sprintf("STARTTLS refused: %s", done)}
+		return &notOffered{fmt.Sprintf("STARTTLS refused: %s", replyText(done))}
 	}
 	return nil
 }
@@ -229,7 +237,7 @@ func pop3StartTLS(conn net.Conn) error {
 		return err
 	}
 	if !strings.HasPrefix(greet, "+OK") {
-		return fmt.Errorf("POP3 greeting %q", greet)
+		return fmt.Errorf("POP3 greeting %q", replyText(greet))
 	}
 	if err := send(conn, "CAPA"); err != nil {
 		return err
@@ -267,7 +275,7 @@ func pop3StartTLS(conn net.Conn) error {
 		return err
 	}
 	if !strings.HasPrefix(line, "+OK") {
-		return &notOffered{fmt.Sprintf("STLS refused: %s", line)}
+		return &notOffered{fmt.Sprintf("STLS refused: %s", replyText(line))}
 	}
 	return nil
 }

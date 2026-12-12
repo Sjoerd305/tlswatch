@@ -85,7 +85,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	u, err := s.Auth.LoginDevice(r.Context(), email, r.PostFormValue("password"), info(r).ip, deviceToken(r))
 	if errors.Is(err, auth.ErrSecondFactor) {
 		https := info(r).https
-		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u.ID, d.Next), "/", 300)
+		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u, d.Next), "/", 300)
 		http.Redirect(w, r, "/login/code", http.StatusSeeOther)
 		return
 	}
@@ -142,7 +142,7 @@ func (s *Server) loginCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	u, recovery, err := s.Auth.LoginCodeDevice(r.Context(), st.UserID, r.PostFormValue("code"), info(r).ip, deviceToken(r))
+	u, recovery, err := s.Auth.LoginMFA(r.Context(), st, r.PostFormValue("code"), info(r).ip, deviceToken(r))
 	if err != nil {
 		var d codeData
 		switch {
@@ -190,11 +190,19 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u auth.Use
 	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
 }
 
+// lockAuditWindow is how long after an audited lockout of an account
+// further refusals because of a lock are only logged; it is the length of
+// a lock.
+const lockAuditWindow = 15 * time.Minute
+
 // auditFailedSignIn records a refused password or code for an account that
 // exists, with the address it came from, so a lockout and what led to it
 // can be traced in the audit log. Attempts for an address without an
 // account are only logged: anyone can make those, and the audit log is
-// kept for a year.
+// kept for a year. For the same reason a refusal because of a lock is
+// audited once per account per lockAuditWindow: the lock stops the
+// password checks, so further requests cost nothing to send and record
+// nothing new.
 func (s *Server) auditFailedSignIn(r *http.Request, email string, err error) {
 	u, uerr := s.Auth.UserByEmail(r.Context(), email)
 	if uerr != nil {
@@ -202,11 +210,35 @@ func (s *Server) auditFailedSignIn(r *http.Request, email string, err error) {
 	}
 	why := "wrong password or code"
 	if errors.Is(err, auth.ErrLocked) {
+		if !s.firstLockAudit(u.ID) {
+			return
+		}
 		why = "locked after too many failed attempts"
 	} else if errors.Is(err, auth.ErrInvalidCode) {
 		why = "wrong code"
 	}
 	s.Core.Audit(r.Context(), u.Email, "user.signin.failed", "user "+u.Email, fmt.Sprintf("%s; ip=%s", why, info(r).ip))
+}
+
+// firstLockAudit reports whether a refusal of account id because of a lock
+// is to be audited, and if so holds off the next one for lockAuditWindow.
+func (s *Server) firstLockAudit(id int64) bool {
+	now := s.now()
+	s.lockAuditMu.Lock()
+	defer s.lockAuditMu.Unlock()
+	if now.Before(s.lockAudits[id]) {
+		return false
+	}
+	if s.lockAudits == nil {
+		s.lockAudits = map[int64]time.Time{}
+	}
+	for k, until := range s.lockAudits {
+		if !now.Before(until) {
+			delete(s.lockAudits, k)
+		}
+	}
+	s.lockAudits[id] = now.Add(lockAuditWindow)
+	return true
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +267,10 @@ func (s *Server) ssoStart(provider string) http.HandlerFunc {
 			s.serverError(w, r, err)
 			return
 		}
-		setCookie(w, info(r).https, oidcCookie, s.Auth.SealState(st), "/auth/"+provider, 600)
+		// Path / so that over HTTPS the cookie can carry the __Host- prefix:
+		// a state planted from a sibling subdomain or over plain HTTP is
+		// then never read. The sealed state names its provider.
+		setCookie(w, info(r).https, cookieName(oidcCookie, info(r).https), s.Auth.SealState(st), "/", 600)
 		http.Redirect(w, r, redirect, http.StatusFound)
 	}
 }
@@ -244,8 +279,8 @@ func (s *Server) ssoStart(provider string) http.HandlerFunc {
 // back here with a code.
 func (s *Server) ssoCallback(provider string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(oidcCookie)
-		setCookie(w, info(r).https, oidcCookie, "", "/auth/"+provider, -1)
+		c, err := readCookie(r, oidcCookie, info(r).https)
+		setCookie(w, info(r).https, cookieName(oidcCookie, info(r).https), "", "/", -1)
 		if err != nil {
 			http.Redirect(w, r, "/login?error=expired", http.StatusSeeOther)
 			return
@@ -270,14 +305,19 @@ func (s *Server) ssoCallback(provider string) http.HandlerFunc {
 		}
 		if err != nil {
 			s.Log.Warn("single sign-on refused", "provider", provider, "err", safeLogError(r, err), "ip", info(r).ip)
-			// A forged or expired state is noise anyone can make; a refusal
-			// after the provider answered is worth tracing.
-			if !errors.Is(err, auth.ErrTokenInvalid) {
+			// Only a refusal of an account the provider vouched for (a
+			// valid ID token) is worth tracing. A forged or replayed state,
+			// a junk code or a provider that is not configured is noise
+			// anyone can make, and the audit log is kept for a year.
+			if errors.Is(err, auth.ErrNotAllowed) || errors.Is(err, auth.ErrOtherSubject) {
 				msg := err.Error()
 				if len(msg) > 200 {
 					msg = strings.ToValidUTF8(msg[:200], "")
 				}
 				s.Core.Audit(r.Context(), "", "user.signin.refused", "provider "+provider, fmt.Sprintf("%s; ip=%s", msg, info(r).ip))
+			}
+			if out.Revoked {
+				s.Core.Audit(r.Context(), provider+" sign-in", "user.update", "user "+u.Email, fmt.Sprintf("in no role group of the role claim; sessions ended; %d API tokens revoked", out.RevokedTokens))
 			}
 			http.Redirect(w, r, "/login?error="+provider, http.StatusSeeOther)
 			return
@@ -351,6 +391,15 @@ type inviteData struct {
 	User  auth.User
 	Error string
 	Valid bool
+	// HasTokens shows the choice to revoke the user's API tokens.
+	HasTokens bool
+}
+
+// hasAPITokens reports whether the user has API tokens, for the choice on
+// the password link page.
+func (s *Server) hasAPITokens(r *http.Request, id int64) bool {
+	ts, err := s.Auth.APITokens(r.Context(), id)
+	return err != nil || len(ts) > 0
 }
 
 func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +408,7 @@ func (s *Server) invitePage(w http.ResponseWriter, r *http.Request) {
 	if id, err := s.Auth.PeekToken(r.Context(), auth.TokenInvite, tok); err == nil {
 		if u, err := s.Auth.UserByID(r.Context(), id); err == nil && u.Enabled && u.Method == auth.MethodLocal {
 			d.User, d.Valid = u, true
+			d.HasTokens = s.hasAPITokens(r, u.ID)
 		}
 	}
 	s.render(w, r, "invite", &Page{Title: "Set your password", Data: d})
@@ -377,6 +427,7 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Valid = true
+	d.HasTokens = s.hasAPITokens(r, d.User.ID)
 	pw := r.PostFormValue("password")
 	if pw != r.PostFormValue("password2") {
 		d.Error = "The passwords do not match."
@@ -396,8 +447,36 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.Core.Audit(r.Context(), d.User.Email, "user.password", "user "+d.User.Email, "password set via one-time link")
 	_ = s.Auth.DeleteUserSessions(r.Context(), d.User.ID)
+	detail := "password set via one-time link"
+	// The tokens are revoked unless the user unticked the choice; a form
+	// without the choice was shown when there were none, so any there now
+	// are revoked too.
+	if r.PostFormValue("token_choice") == "" || r.PostFormValue("revoke_tokens") != "" {
+		n, err := s.Auth.DeleteUserAPITokens(r.Context(), d.User.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if n > 0 {
+			detail += fmt.Sprintf("; %d API tokens revoked", n)
+		}
+	}
+	s.Core.Audit(r.Context(), d.User.Email, "user.password", "user "+d.User.Email, detail)
+	// The link replaces only the password: an account with TOTP still
+	// gives its code before it gets a session, as at /login. The user is
+	// read again so the sign-in state carries the new password's stamp.
+	if d.User.HasTOTP() {
+		u, err := s.Auth.UserByID(r.Context(), d.User.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		https := info(r).https
+		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u, "/"), "/", 300)
+		http.Redirect(w, r, "/login/code", http.StatusSeeOther)
+		return
+	}
 	s.startSession(w, r, d.User, "/")
 }
 

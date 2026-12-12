@@ -2,11 +2,16 @@ package node
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -57,8 +62,16 @@ echo "Enrolled with $4"`)
 	// The stub uname says linux/amd64; the script asks for the platform
 	// this test server serves from its own binary instead.
 	installer := func(tok string) string {
-		return strings.Replace(InstallScript(e.srv.URL, tok), `URL="$SERVER/agent/v1/download/$OS/$ARCH?token=$TOKEN"`,
-			`URL="$SERVER/agent/v1/download/`+OwnPlatform()+`?token=$TOKEN"`, 1)
+		return strings.Replace(InstallScript(e.srv.URL, tok), `URL="$SERVER/agent/v1/download/$OS/$ARCH"`,
+			`URL="$SERVER/agent/v1/download/`+OwnPlatform()+`"`, 1)
+	}
+	// curl and wget write their command lines down, which any user of the
+	// machine can read in the process list.
+	argv := filepath.Join(tmp, "argv.log")
+	for _, tool := range []string{"curl", "wget"} {
+		if p, err := exec.LookPath(tool); err == nil {
+			stub(t, bin, tool, `echo "`+tool+` $*" >>"`+argv+`"; exec `+p+` "$@"`)
+		}
 	}
 	// The link an older install made from the PATH goes.
 	if err := os.MkdirAll(filepath.Join(root, "/usr/local/bin"), 0o755); err != nil {
@@ -76,6 +89,9 @@ echo "Enrolled with $4"`)
 	}
 	if !strings.Contains(string(out), "Connected to "+e.srv.URL) {
 		t.Errorf("no closing line:\n%s", out)
+	}
+	if b, _ := os.ReadFile(argv); !strings.Contains(string(b), "curl ") || strings.Contains(string(b), tok) {
+		t.Errorf("the install token on curl's command line:\n%s", b)
 	}
 	read := func(p string) string {
 		b, err := os.ReadFile(filepath.Join(root, p))
@@ -114,6 +130,58 @@ echo "Enrolled with $4"`)
 		}
 	}
 
+	// Stopped even when systemd does not report it active (waiting to be
+	// restarted), and root owns the data directory before writing into it.
+	if c := string(calls); !strings.Contains(c, "systemctl stop tlswatch-node.service") {
+		t.Errorf("the service was not stopped:\n%s", c)
+	} else if i, j := strings.Index(c, "chown -hR 0:0 "+root+"/var/lib/tlswatch-node"), strings.Index(c, "chown -R tlswatch-node"); i < 0 || i > j {
+		t.Errorf("the data directory was not taken back before the install:\n%s", c)
+	}
+
+	// Installed again over a data directory in which the node's user left
+	// links: root writes through none of them.
+	elsewhere := t.TempDir()
+	victim := filepath.Join(elsewhere, "shadow")
+	if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, "tlswatch.prev"), []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(root, "/var/lib/tlswatch-node")
+	if err := os.RemoveAll(filepath.Join(data, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"bin": elsewhere, "credential.new": victim, "update.json": victim} {
+		if err := os.Symlink(target, filepath.Join(data, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, tokAgain, _ := e.core.CreateNode(context.Background(), "admin")
+	cmd = exec.Command("sh", "-s")
+	cmd.Stdin, cmd.Env = strings.NewReader(installer(tokAgain)), env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install script again: %v\n%s", err, out)
+	}
+	if fi, err := os.Lstat(filepath.Join(data, "bin")); err != nil || !fi.IsDir() {
+		t.Errorf("bin is not a directory: %v %v", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(elsewhere, "tlswatch")); err == nil {
+		t.Error("the binary was written through a link")
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "tlswatch.prev")); err != nil {
+		t.Error("a file was removed through a link")
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep\n" {
+		t.Errorf("a file was written through a link: %q", b)
+	}
+	if _, err := os.Lstat(filepath.Join(data, "credential.new")); err == nil {
+		t.Error("credential.new left behind")
+	}
+	if got := read("/var/lib/tlswatch-node/credential"); got != "cred-"+tokAgain+"\n" {
+		t.Errorf("credential after the second install: %q", got)
+	}
+
 	// A corrupt download is refused.
 	_, tok2, _ := e.core.CreateNode(context.Background(), "admin")
 	bad := strings.Replace(installer(tok2), `[ "$GOT" = "$WANT" ]`, `[ "$GOT" = "0$WANT" ]`, 1)
@@ -121,6 +189,42 @@ echo "Enrolled with $4"`)
 	cmd.Stdin, cmd.Env = strings.NewReader(bad), env
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "corrupt") {
 		t.Errorf("a checksum mismatch was not refused:\n%s", out)
+	}
+
+	// With wget instead of curl: the token is not on its command line
+	// either, and it is not sent on to where the server redirects (GitHub).
+	if _, err := exec.LookPath("wget"); err == nil {
+		var leaked atomic.Bool
+		rel, _ := url.Parse(e.disp.Releases)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				leaked.Store(true)
+			}
+			httputil.NewSingleHostReverseProxy(rel).ServeHTTP(w, r)
+		}))
+		defer proxy.Close()
+		e.disp.Releases = proxy.URL
+		// Its own binary is not the released one: the download redirects.
+		other := filepath.Join(tmp, "other")
+		stub(t, tmp, "other", "exit 7")
+		e.disp.Executable = func() (string, error) { return other, nil }
+		_ = os.Remove(argv)
+		_, tok3, _ := e.core.CreateNode(context.Background(), "admin")
+		cmd = exec.Command("sh", "-s")
+		cmd.Stdin = strings.NewReader(strings.Replace(installer(tok3), "if command -v curl >/dev/null 2>&1; then", "if false; then", 1))
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("install script with wget: %v\n%s", err, out)
+		}
+		if got := read("/var/lib/tlswatch-node/credential"); got != "cred-"+tok3+"\n" {
+			t.Errorf("credential with wget: %q", got)
+		}
+		if b, _ := os.ReadFile(argv); !strings.Contains(string(b), "wget ") || strings.Contains(string(b), tok3) {
+			t.Errorf("the install token on wget's command line:\n%s", b)
+		}
+		if leaked.Load() {
+			t.Error("wget sent the install token on to the release download")
+		}
 	}
 
 	cmd = exec.Command("sh", "-s")
@@ -154,7 +258,7 @@ func TestInstallScriptNotRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("ran as a normal user")
 	}
-	if want := "curl -fsSL https://tlswatch.example.nl/agent/v1/install/tok123 | sudo sh"; !strings.Contains(string(out), want) {
+	if want := "printf 'Authorization: Bearer %s\\n' tok123 | curl -fsSL -H @- https://tlswatch.example.nl/agent/v1/install | sudo sh"; !strings.Contains(string(out), want) {
 		t.Fatalf("no corrected command in:\n%s", out)
 	}
 	cmd = exec.Command("sh", "-s")
@@ -197,5 +301,38 @@ func TestScriptsQuoteTheServer(t *testing.T) {
 	}
 	if got := shellArg("https://tlswatch.example.nl/agent/v1/install/abc"); got != "https://tlswatch.example.nl/agent/v1/install/abc" {
 		t.Errorf("a plain URL is quoted: %s", got)
+	}
+}
+
+// The commands on the Add node screen keep the install token off every
+// command line, where any user of the machine could read it in the process
+// list while the command runs: curl gets it on its standard input and
+// docker in its environment.
+func TestInstallCommandsKeepTheTokenOffCommandLines(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not found")
+	}
+	const tok = "tok-4f9a2c"
+	c := InstallCommands("https://tlswatch.example.nl", tok, "v1.2.0")
+	dir, bin := t.TempDir(), t.TempDir()
+	argv, stdin := filepath.Join(dir, "argv.log"), filepath.Join(dir, "stdin.log")
+	log := `echo "$(basename "$0") $*" >>"` + argv + `"`
+	for _, tool := range []string{"curl", "docker", "sudo", "tr", "awk", "sha256sum", "chmod"} {
+		stub(t, bin, tool, log+`; cat >>"`+stdin+`"; echo "env $TLSWATCH_NODE_TOKEN" >>"`+stdin+`"`)
+	}
+	stub(t, dir, "tlswatch", log)
+	for _, cmd := range []string{c.Script, c.Docker, c.Manual} {
+		sh := exec.Command("sh", "-c", cmd)
+		sh.Dir, sh.Env = dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		sh.Stdin = strings.NewReader("")
+		_, _ = sh.CombinedOutput()
+	}
+	b, _ := os.ReadFile(argv)
+	if strings.Count(string(b), "curl ") != 2 || !strings.Contains(string(b), "docker run") || strings.Contains(string(b), tok) {
+		t.Errorf("command lines:\n%s", b)
+	}
+	in, _ := os.ReadFile(stdin)
+	if strings.Count(string(in), "Authorization: Bearer "+tok+"\n") != 2 || !strings.Contains(string(in), "env "+tok) {
+		t.Errorf("curl's standard input and docker's environment:\n%s", in)
 	}
 }

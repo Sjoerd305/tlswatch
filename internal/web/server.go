@@ -67,6 +67,11 @@ type Server struct {
 	// present invalid ones.
 	apiLimits limiter
 	apiFails  limiter
+	// lockAudits holds, per account, until when a refusal because of a
+	// lock is not audited again, so a flood of requests against a locked
+	// account or from a blocked address writes one row, not one each.
+	lockAuditMu sync.Mutex
+	lockAudits  map[int64]time.Time
 }
 
 const (

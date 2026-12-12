@@ -289,9 +289,15 @@ umask 022
 mkdir -p "$ROOT$DATA" "$ROOT/usr/local/bin" "$ROOT/etc/systemd/system"
 chmod 0700 "$ROOT$DATA"
 chown -R "$OWNER" "$ROOT$DATA"
-# The env file is the operator's once written: an upgrade leaves it alone.
+# The env file is the operator's once written: an upgrade leaves its
+# contents alone. It may hold secrets such as TLSWATCH_METRICS_TOKEN, so it
+# is root:<service group> 0640: systemd reads it as root, and the service's
+# user can still load it for the tlswatch commands.
 if [ ! -e "$ROOT$ENVFILE" ]; then
-	cat >"$ROOT$ENVFILE" <<EOF
+	(
+		umask 077
+		cat >"$ROOT$ENVFILE"
+	) <<EOF
 # tlswatch server, written by the install script. Settings are made in the
 # web UI; a variable here overrides its setting and shows it read-only there.
 # Restart after a change: systemctl restart tlswatch
@@ -313,9 +319,17 @@ TLSWATCH_DB=$DATA/tlswatch.db
 #TLSWATCH_WORKERS=8
 #TLSWATCH_RETENTION_DAYS=180
 EOF
+	chown "root:${OWNER#*:}" "$ROOT$ENVFILE"
+	chmod 0640 "$ROOT$ENVFILE"
 	echo "wrote $ENVFILE"
 else
 	echo "kept $ENVFILE"
+	# Earlier versions of this script left it readable by every user.
+	if [ -n "$(find "$ROOT$ENVFILE" -prune -perm /007)" ]; then
+		chown "root:${OWNER#*:}" "$ROOT$ENVFILE"
+		chmod 0640 "$ROOT$ENVFILE"
+		echo "$ENVFILE was readable by every user; it is now root:${OWNER#*:} 0640"
+	fi
 fi
 set -a
 # shellcheck disable=SC1090
@@ -430,12 +444,13 @@ if ! healthy; then
 		mv -f "$ROOT$BIN.prev" "$ROOT$BIN"
 		# The new version migrated the database at start, and an older
 		# one refuses a newer schema: the backup goes back too.
+		# The directory belongs to the service user, who could have put a
+		# symbolic link at any name in it, so the restore runs as that
+		# user and never as root.
 		if [ -n "$BACKUP" ]; then
-			cp "$ROOT$BACKUP" "$ROOT$DB.restore"
-			chmod 0600 "$ROOT$DB.restore"
-			chown "$OWNER" "$ROOT$DB.restore"
-			mv -f "$ROOT$DB.restore" "$ROOT$DB"
-			rm -f "$ROOT$DB-wal" "$ROOT$DB-shm"
+			# shellcheck disable=SC2016
+			runuser -u "$SVC_USER" -- sh -c 'umask 077 && rm -f "$2.restore" && cp "$1" "$2.restore" && mv -f "$2.restore" "$2" && rm -f "$2-wal" "$2-shm"' sh "$ROOT$BACKUP" "$ROOT$DB" ||
+				die "tlswatch $VERSION did not answer its health check, and the database could not be restored from $BACKUP; ${INSTALLED:-the previous version} is back in place but not started. See journalctl -u tlswatch."
 			echo "restored the database from $BACKUP"
 		fi
 		systemctl start tlswatch.service || true
