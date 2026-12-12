@@ -56,12 +56,25 @@ func TestRunChecksNewTargetsAndSchedulesNext(t *testing.T) {
 	if n := atomic.LoadInt64(calls); n != 20 {
 		t.Fatalf("checked %d of 20 new targets", n)
 	}
-	time.Sleep(100 * time.Millisecond)
-	ts, _ := c.Targets(context.Background())
-	for _, tg := range ts {
-		if tg.LastCheck == 0 || tg.NextCheck < time.Now().Add(11*time.Hour).Unix() {
+	// A probe counts when it starts; its result is stored after it.
+	stored := func() (core.Target, bool) {
+		ts, _ := c.Targets(context.Background())
+		for _, tg := range ts {
+			if tg.LastCheck == 0 || tg.NextCheck < time.Now().Add(11*time.Hour).Unix() {
+				return tg, false
+			}
+		}
+		return core.Target{}, true
+	}
+	for {
+		tg, ok := stored()
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
 			t.Fatalf("target %d: last %d next %d", tg.ID, tg.LastCheck, tg.NextCheck)
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// Nothing runs again before the next slot.
 	time.Sleep(1200 * time.Millisecond)
