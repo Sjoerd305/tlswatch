@@ -74,6 +74,10 @@ type User struct {
 	// LockedUntil is set by ListUsers: the end of a lockout after too many
 	// failed sign-ins, or 0.
 	LockedUntil int64
+
+	// pwStamp identifies the password hash the user was loaded with, so
+	// a sign-in waiting for its code ends when the password changes.
+	pwStamp string
 }
 
 // HasTOTP reports whether the user signs in with a TOTP code as well.
@@ -152,7 +156,17 @@ func scanUser(r rowScanner, extra ...any) (User, string, error) {
 	u.Role = authz.Role(role)
 	u.Enabled = enabled == 1
 	u.HasPassword = hash != ""
+	u.pwStamp = passwordStamp(hash)
 	return u, hash, err
+}
+
+// passwordStamp is a short fingerprint of a password hash; a new password
+// gives a new stamp.
+func passwordStamp(hash string) string {
+	if hash == "" {
+		return ""
+	}
+	return hashToken("password\x00" + hash)[:32]
 }
 
 // NormalizeEmail validates and lowercases an e-mail address.

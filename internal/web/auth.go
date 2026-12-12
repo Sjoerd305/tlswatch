@@ -85,7 +85,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	u, err := s.Auth.Login(r.Context(), email, r.PostFormValue("password"), info(r).ip)
 	if errors.Is(err, auth.ErrSecondFactor) {
 		https := info(r).https
-		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u.ID, d.Next), "/", 300)
+		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u, d.Next), "/", 300)
 		http.Redirect(w, r, "/login/code", http.StatusSeeOther)
 		return
 	}
@@ -142,7 +142,7 @@ func (s *Server) loginCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	u, recovery, err := s.Auth.LoginCode(r.Context(), st.UserID, r.PostFormValue("code"), info(r).ip)
+	u, recovery, err := s.Auth.LoginMFA(r.Context(), st, r.PostFormValue("code"), info(r).ip)
 	if err != nil {
 		var d codeData
 		switch {
