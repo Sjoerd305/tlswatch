@@ -1439,3 +1439,41 @@ func TestRestoreRefusedAfterRevocationDuringUpload(t *testing.T) {
 		})
 	}
 }
+
+// Confirming a change finding carries the fingerprint shown; when a check
+// has replaced it since, the confirmation is refused by the form, the bulk
+// form and the API alike.
+func TestConfirmChangeRefusesStaleFingerprint(t *testing.T) {
+	hs := newHarness(t)
+	id := hs.addFinding("certificate_changed", "warning", false)
+	if _, err := hs.db.W.Exec("UPDATE findings SET fingerprint = 'bbbb' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	if panel := hs.do(authz.Operator, "GET", fmt.Sprintf("/findings?sel=%d", id), nil, false).Body.String(); !strings.Contains(panel, `name="fingerprint" value="bbbb"`) {
+		t.Fatal("the confirm form does not carry the fingerprint shown")
+	}
+	if page := hs.do(authz.Operator, "GET", "/findings", nil, false).Body.String(); !strings.Contains(page, fmt.Sprintf(`name="fp-%d" value="bbbb" form="bulk-ack"`, id)) {
+		t.Fatal("the bulk form does not carry the fingerprint shown")
+	}
+	// A check replaces the certificate on the open finding.
+	if _, err := hs.db.W.Exec("UPDATE findings SET fingerprint = 'cccc' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	open := func() bool {
+		var resolved int64
+		_ = hs.db.R.QueryRow("SELECT resolved_at FROM findings WHERE id = ?", id).Scan(&resolved)
+		return resolved == 0
+	}
+	hs.do(authz.Operator, "POST", fmt.Sprintf("/findings/%d/ack", id), url.Values{"fingerprint": {"bbbb"}}, true)
+	hs.do(authz.Operator, "POST", "/findings/ack", url.Values{"id": {fmt.Sprint(id)}, fmt.Sprintf("fp-%d", id): {"bbbb"}}, true)
+	if !open() {
+		t.Fatal("a stale confirmation resolved the finding")
+	}
+	op := hs.apiToken(authz.Operator, authz.Operator)
+	if rec := hs.api(op, "POST", fmt.Sprintf("/api/v2/findings/%d/ack", id), `{"fingerprint":"bbbb"}`); rec.Code != http.StatusConflict || !open() {
+		t.Fatalf("API stale confirmation: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := hs.api(op, "POST", fmt.Sprintf("/api/v2/findings/%d/ack", id), `{"fingerprint":"cccc"}`); rec.Code != http.StatusOK || open() {
+		t.Fatalf("API confirmation: %d %s", rec.Code, rec.Body.String())
+	}
+}

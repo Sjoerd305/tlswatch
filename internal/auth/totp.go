@@ -248,37 +248,66 @@ func normalizeCode(code string) string {
 	}, code))
 }
 
-// LoginCode completes a sign-in that Login answered with ErrSecondFactor:
-// code is the current TOTP code or an unused recovery code. A wrong code
-// counts towards the lockout like a wrong password. recovery reports that
-// a recovery code was used, and was spent.
+// LoginMFA completes a sign-in that Login answered with ErrSecondFactor,
+// from the state SealMFA sealed then, in a browser that presents device
+// (see LoginCodeDevice). Like LoginCode, but the state ends when the
+// password changed since it was sealed.
+func (s *Service) LoginMFA(ctx context.Context, st MFAState, code, ip, device string) (u User, recovery bool, err error) {
+	return s.loginCode(ctx, st.UserID, &st.Stamp, code, ip, device)
+}
+
+// LoginCode checks a code of the user with the given ID: code is the
+// current TOTP code or an unused recovery code. A wrong code counts towards
+// the lockout like a wrong password. recovery reports that a recovery code
+// was used, and was spent.
 func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u User, recovery bool, err error) {
+	return s.loginCode(ctx, id, nil, code, ip, "")
+}
+
+// LoginCodeDevice is LoginCode from a browser that presents device, the
+// token SealDevice gave it after an earlier sign-in, or "".
+func (s *Service) LoginCodeDevice(ctx context.Context, id int64, code, ip, device string) (u User, recovery bool, err error) {
+	return s.loginCode(ctx, id, nil, code, ip, device)
+}
+
+// loginCode is LoginCodeDevice; with pwStamp set, it also requires the
+// password to be the one with that stamp.
+func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code, ip, device string) (u User, recovery bool, err error) {
 	now := s.now()
-	if s.ipBlocked(ip, now) {
+	releaseIP, ok := s.reserveIP(ip, now)
+	if !ok {
 		return User{}, false, ErrLocked
 	}
+	defer releaseIP()
 	var lastStep int64
 	var sealed []byte
-	var lk lockState
-	u, _, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
-		&lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed, &sealed, &lastStep)
-	if errors.Is(err, ErrNotFound) || err == nil && (!u.Enabled || u.Method != MethodLocal || !u.HasTOTP()) {
+	var hash string
+	u, hash, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", totp_sealed, totp_last_step FROM users WHERE id = ?", id),
+		&sealed, &lastStep)
+	if errors.Is(err, ErrNotFound) || err == nil && (!u.Enabled || u.Method != MethodLocal || !u.HasTOTP() ||
+		pwStamp != nil && subtle.ConstantTimeCompare([]byte(*pwStamp), []byte(u.pwStamp)) != 1) {
 		// Changed since the password was checked: start again.
 		return User{}, false, ErrTokenInvalid
 	}
 	if err != nil {
 		return User{}, false, err
 	}
-	if lk.lockedUntil > now && !lk.spares(ip) {
-		return User{}, false, ErrLocked
+	known := s.knownDevice(device, u.ID, hash)
+	release, err := s.reserveAttempt(ctx, u.ID, ip, known, now)
+	if errors.Is(err, ErrNotFound) {
+		return User{}, false, ErrTokenInvalid
 	}
-	ok, recovery, err := s.checkCode(ctx, u.ID, sealed, lastStep, normalizeCode(code), now)
+	if err != nil {
+		return User{}, false, err
+	}
+	defer release()
+	ok, recovery, err = s.checkCode(ctx, u.ID, sealed, lastStep, normalizeCode(code), now)
 	if err != nil {
 		return User{}, false, err
 	}
 	if !ok {
 		s.ipFail(ip, now)
-		return User{}, false, s.countFailure(ctx, u.ID, ip, now, ErrInvalidCode)
+		return User{}, false, s.countFailure(ctx, u.ID, ip, known, now, ErrInvalidCode)
 	}
 	if err := s.signedIn(ctx, u.ID, ip); err != nil {
 		return User{}, false, err
@@ -320,17 +349,21 @@ func (s *Service) checkCode(ctx context.Context, id int64, sealed []byte, lastSt
 // MFAState is what the browser carries between the password and the code,
 // sealed in a short-lived cookie.
 type MFAState struct {
-	UserID  int64  `json:"u"`
-	Next    string `json:"n"`
+	UserID int64  `json:"u"`
+	Next   string `json:"n"`
+	// Stamp is the stamp of the password that was checked; LoginMFA
+	// refuses the state once the password has changed.
+	Stamp   string `json:"p"`
 	Expires int64  `json:"e"`
 }
 
 // mfaTTL is how long the code may take after the password.
 const mfaTTL = 5 * time.Minute
 
-// SealMFA seals the state of a sign-in waiting for its code.
-func (s *Service) SealMFA(userID int64, next string) string {
-	b, _ := json.Marshal(MFAState{UserID: userID, Next: next, Expires: s.Now().Add(mfaTTL).Unix()})
+// SealMFA seals the state of a sign-in waiting for its code, for the user
+// Login returned with ErrSecondFactor.
+func (s *Service) SealMFA(u User, next string) string {
+	b, _ := json.Marshal(MFAState{UserID: u.ID, Next: next, Stamp: u.pwStamp, Expires: s.Now().Add(mfaTTL).Unix()})
 	return base64.RawURLEncoding.EncodeToString(s.Key.Seal("mfa.state", b))
 }
 
@@ -342,7 +375,7 @@ func (s *Service) OpenMFA(v string) (MFAState, error) {
 		return st, ErrTokenInvalid
 	}
 	b, err := s.Key.Open("mfa.state", raw)
-	if err != nil || json.Unmarshal(b, &st) != nil || st.Expires < s.now() || st.UserID == 0 {
+	if err != nil || json.Unmarshal(b, &st) != nil || st.Expires < s.now() || st.UserID == 0 || st.Stamp == "" {
 		return MFAState{}, ErrTokenInvalid
 	}
 	return st, nil
