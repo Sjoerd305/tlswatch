@@ -374,3 +374,107 @@ func TestSetRole(t *testing.T) {
 		t.Fatalf("disabled user changed: %+v %v", got, err)
 	}
 }
+
+// A user the role claim no longer puts in any role group loses what the
+// old role gave at the refused sign-in: their sessions and API tokens.
+// A sign-in with their address from another provider account touches
+// nothing, and the last enabled admin keeps theirs.
+func TestRoleClaimLossRevokesTokensAndSessions(t *testing.T) {
+	s, _ := newService(t)
+	s.AllowHTTP = true
+	ctx := context.Background()
+	p := newFakeIdP(t)
+	cfg := genericConfig(t, s, p)
+	cfg.RoleClaim = "groups"
+	cfg.RoleGroups = map[authz.Role][]string{authz.Admin: {"tls-admins"}, authz.Viewer: {"staff"}}
+	signIn := func(email, sub string, groups ...string) (User, OIDCOutcome, error) {
+		_, st, err := s.OIDCStart(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.claims = map[string]any{"iss": p.issuer, "sub": sub, "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce,
+			"email": email, "groups": groups}
+		return s.OIDCFinish(ctx, cfg, st, st.State, "the-code")
+	}
+	alive := func(raw string) bool { _, err := s.APIAuth(ctx, raw, "192.0.2.1"); return err == nil }
+
+	admin, _ := s.CreateUser(ctx, "boss@example.nl", "", authz.Admin, MethodOIDC)
+	if _, _, err := signIn("boss@example.nl", "boss", "tls-admins"); err != nil {
+		t.Fatalf("admin sign-in: %v", err)
+	}
+	u, _ := s.CreateUser(ctx, "leaver@example.nl", "", authz.Viewer, MethodOIDC)
+	if _, _, err := signIn("leaver@example.nl", "leaver", "tls-admins"); err != nil {
+		t.Fatalf("sign-in: %v", err)
+	}
+	u, _ = s.UserByID(ctx, u.ID)
+	_, tok, err := s.CreateAPIToken(ctx, u, "ci", authz.Admin, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := s.NewSession(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Another account at the provider with the same address is refused
+	// and leaves the user's access alone.
+	if _, out, err := signIn("leaver@example.nl", "someone-else", "other"); !errors.Is(err, ErrNotAllowed) || out.Revoked {
+		t.Fatalf("other subject: %+v %v", out, err)
+	}
+	if !alive(tok) {
+		t.Fatal("a sign-in from another provider account revoked the user's token")
+	}
+
+	// Removed from every group: refused, and the token and session end.
+	got, out, err := signIn("leaver@example.nl", "leaver", "other")
+	if !errors.Is(err, ErrNotAllowed) || !out.Revoked || out.RevokedTokens != 1 || got.Email != "leaver@example.nl" {
+		t.Fatalf("removed from the groups: %+v %+v %v", got, out, err)
+	}
+	if alive(tok) {
+		t.Fatal("an API token survived the loss of every role group")
+	}
+	if _, err := s.Session(ctx, sess); err == nil {
+		t.Fatal("a session survived the loss of every role group")
+	}
+
+	// The last enabled admin keeps their access, as they keep the role.
+	if err := s.UpdateUser(ctx, u.ID, "", authz.Viewer, MethodOIDC, false); err != nil {
+		t.Fatal(err)
+	}
+	_, atok, err := s.CreateAPIToken(ctx, admin, "ci", authz.Admin, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out, err := signIn("boss@example.nl", "boss"); !errors.Is(err, ErrNotAllowed) || out.Revoked {
+		t.Fatalf("last admin: %+v %v", out, err)
+	}
+	if !alive(atok) {
+		t.Fatal("the last enabled admin's token was revoked")
+	}
+}
+
+// Switching the login method revokes the API tokens made under the old
+// one.
+func TestSwitchMethodRevokesAPITokens(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	mkLocal(t, s, "admin@example.nl", authz.Admin)
+	u := mkLocal(t, s, "u@example.nl", authz.Operator)
+	_, tok, err := s.CreateAPIToken(ctx, u, "ci", authz.Operator, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Other changes keep the tokens.
+	if err := s.UpdateUser(ctx, u.ID, "U", authz.Operator, MethodLocal, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIAuth(ctx, tok, "192.0.2.1"); err != nil {
+		t.Fatalf("a token was revoked by an edit that kept the method: %v", err)
+	}
+	if err := s.UpdateUser(ctx, u.ID, "U", authz.Operator, MethodOIDC, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIAuth(ctx, tok, "192.0.2.1"); err == nil {
+		t.Fatal("an API token survived the switch to single sign-on")
+	}
+}

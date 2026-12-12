@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,8 +45,9 @@ func TestAddNodeFlow(t *testing.T) {
 		t.Fatalf("token: %q %v", tok, err)
 	}
 	page := hs.do(authz.Admin, http.MethodGet, loc, nil, false).Body.String()
-	for _, want := range []string{"curl -fsSL https://tlswatch.example.nl/agent/v1/install/" + tok + " | sudo sh", "Waiting for the node to connect", "docker run"} {
-		if !strings.Contains(page, want) {
+	for _, want := range []string{"printf 'Authorization: Bearer %s\\n' " + tok + " | curl -fsSL -H @- https://tlswatch.example.nl/agent/v1/install | sudo sh",
+		"TLSWATCH_NODE_TOKEN=" + tok + " docker run", "Waiting for the node to connect"} {
+		if !strings.Contains(page, html.EscapeString(want)) {
 			t.Errorf("command screen lacks %q", want)
 		}
 	}

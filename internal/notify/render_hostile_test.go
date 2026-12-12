@@ -202,7 +202,7 @@ func TestDiscordHostileAndLong(t *testing.T) {
 	if n := utf8.RuneCountInString(p.Content); n > maxDiscordChars || !utf8.ValidString(p.Content) {
 		t.Fatalf("content of %d runes, valid %v", n, utf8.ValidString(p.Content))
 	}
-	if !strings.HasPrefix(p.Content, "[critical] ") || !strings.Contains(p.Content, "(portal.example.nl:443) expires in 6 days") {
+	if !strings.HasPrefix(p.Content, `\[critical\] `) || !strings.Contains(p.Content, `\(portal.example.nl:443\) expires in 6 days`) {
 		t.Fatalf("subject not first: %.80s", p.Content)
 	}
 }

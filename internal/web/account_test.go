@@ -325,3 +325,51 @@ func TestGoogleSignInHandlers(t *testing.T) {
 		}
 	}
 }
+
+// Setting a password through a one-time link revokes the user's API
+// tokens unless they untick the box, which is shown ticked when they have
+// tokens; a form without the box revokes any made since.
+func TestInviteLinkRevokesAPITokens(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	alive := func(raw string) bool { _, err := hs.srv.Auth.APIAuth(ctx, raw, "192.0.2.1"); return err == nil }
+	pw := "correct horse battery staple 61"
+
+	u, tok := hs.inviteUser("reset@example.test")
+	if page := hs.signedOut("GET", "/invite?token="+tok, nil, nil).Body.String(); strings.Contains(page, `name="revoke_tokens"`) {
+		t.Fatal("the box is shown to a user without API tokens")
+	}
+	_, raw, err := hs.srv.Auth.CreateAPIToken(ctx, u, "ci", u.Role, auth.MinAPITokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := hs.signedOut("GET", "/invite?token="+tok, nil, nil).Body.String(); !strings.Contains(page, `name="revoke_tokens" value="1" checked`) {
+		t.Fatal("the box is not offered ticked to a user with API tokens")
+	}
+	_, post := hs.signedOutForm("/invite?token=" + tok)
+	if rec := post("/invite", url.Values{"token": {tok}, "password": {pw}, "password2": {pw}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set password: %d", rec.Code)
+	}
+	if alive(raw) {
+		t.Fatal("an API token survived a password set through a one-time link")
+	}
+
+	// Unticked, the tokens stay.
+	_, kept, err := hs.srv.Auth.CreateAPIToken(ctx, u, "ci", u.Role, auth.MinAPITokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := hs.do(authz.Admin, "POST", fmt.Sprintf("/settings/users/%d/link", u.ID), nil, true)
+	m := inviteRe.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		t.Fatalf("new link: %d", rec.Code)
+	}
+	_, post = hs.signedOutForm("/invite?token=" + m[1])
+	pw += "x"
+	if rec := post("/invite", url.Values{"token": {m[1]}, "password": {pw}, "password2": {pw}, "token_choice": {"1"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set password unticked: %d", rec.Code)
+	}
+	if !alive(kept) {
+		t.Fatal("a token was revoked with the box unticked")
+	}
+}
