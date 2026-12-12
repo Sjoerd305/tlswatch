@@ -320,6 +320,47 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role au
 	return tx.Commit()
 }
 
+// SetRole gives a user another role, as a provider's role claim does at
+// sign-in. Unlike UpdateUser it leaves the name, method and status alone
+// and only changes a user who is still enabled with the given login
+// method, so a disable or method switch an admin made since the user was
+// read is kept: such a user gives ErrNotFound. The last enabled admin
+// cannot be demoted.
+func (s *Service) SetRole(ctx context.Context, id int64, role authz.Role, method string) error {
+	if _, err := authz.ParseRole(string(role)); err != nil {
+		return err
+	}
+	tx, err := s.DB.W.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var curRole string
+	if err := tx.QueryRowContext(ctx, "SELECT role FROM users WHERE id = ? AND enabled = 1 AND method = ?", id, method).Scan(&curRole); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if curRole == string(authz.Admin) && role != authz.Admin {
+		var admins int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM users WHERE role = 'admin' AND enabled = 1").Scan(&admins); err != nil {
+			return err
+		}
+		if admins <= 1 {
+			return ErrLastAdmin
+		}
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE users SET role = ? WHERE id = ? AND enabled = 1 AND method = ?", string(role), id, method)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
 // Unlock ends a lockout after too many failed sign-ins.
 func (s *Service) Unlock(ctx context.Context, id int64) error {
 	res, err := s.DB.W.ExecContext(ctx, "UPDATE users SET failed_count = 0, locked_until = 0, trusted_failed = 0 WHERE id = ?", id)

@@ -289,6 +289,92 @@ func TestOIDCBindsSubject(t *testing.T) {
 	}
 }
 
+// The role claim changes only the role of a user still enabled with the
+// provider's login method: an admin's disable or method switch that lands
+// between the sign-in reading the user and writing the role is kept, and
+// the sign-in is refused. A trigger on binding the subject, which happens
+// in that window, stands in for the admin.
+func TestRoleClaimKeepsConcurrentDisable(t *testing.T) {
+	for name, change := range map[string]string{
+		"disabled": "enabled = 0",
+		"switched": "method = 'local'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newService(t)
+			s.AllowHTTP = true
+			ctx := context.Background()
+			p := newFakeIdP(t)
+			cfg := genericConfig(t, s, p)
+			cfg.RoleClaim = "groups"
+			cfg.RoleGroups = map[authz.Role][]string{authz.Admin: {"tls-admins"}, authz.Viewer: {"staff"}}
+			mkLocal(t, s, "local-admin@example.nl", authz.Admin)
+			u0, err := s.CreateUser(ctx, "kc@example.nl", "Kay", authz.Viewer, MethodOIDC)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, st, _ := s.OIDCStart(cfg)
+			p.claims = map[string]any{"iss": p.issuer, "sub": "s-1", "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce,
+				"email": "kc@example.nl", "groups": []string{"tls-admins"}}
+			if _, err := s.DB.W.ExecContext(ctx, "CREATE TRIGGER admin_acts AFTER UPDATE OF oidc_subject ON users WHEN NEW.oidc_subject != '' BEGIN UPDATE users SET "+change+" WHERE id = NEW.id; END"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.OIDCFinish(ctx, cfg, st, st.State, "the-code"); !errors.Is(err, ErrNotAllowed) {
+				t.Fatalf("sign-in after the admin's change: %v", err)
+			}
+			var role, method string
+			var enabled int
+			if err := s.DB.R.QueryRowContext(ctx, "SELECT role, method, enabled FROM users WHERE id = ?", u0.ID).Scan(&role, &method, &enabled); err != nil {
+				t.Fatal(err)
+			}
+			if role != string(authz.Viewer) {
+				t.Errorf("role %s, want viewer", role)
+			}
+			if name == "disabled" && enabled != 0 {
+				t.Error("disabled user enabled again")
+			}
+			if name == "switched" && method != MethodLocal {
+				t.Errorf("method %s, want local", method)
+			}
+		})
+	}
+}
+
+func TestSetRole(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	a, _ := s.CreateUser(ctx, "a@example.nl", "", authz.Admin, MethodOIDC)
+	if err := s.SetRole(ctx, a.ID, authz.Viewer, MethodOIDC); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("last admin: %v", err)
+	}
+	if err := s.SetRole(ctx, a.ID, authz.Operator, MethodGoogle); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other method: %v", err)
+	}
+	if err := s.SetRole(ctx, a.ID, "root", MethodOIDC); err == nil {
+		t.Fatal("unknown role accepted")
+	}
+	v, _ := s.CreateUser(ctx, "v@example.nl", "Vee", authz.Viewer, MethodOIDC)
+	if err := s.SetRole(ctx, v.ID, authz.Admin, MethodOIDC); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRole(ctx, a.ID, authz.Viewer, MethodOIDC); err != nil {
+		t.Fatalf("demote with another admin: %v", err)
+	}
+	if err := s.UpdateUser(ctx, v.ID, "Vee", authz.Admin, MethodOIDC, false); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("disable last admin: %v", err)
+	}
+	b, _ := s.CreateUser(ctx, "b@example.nl", "", authz.Viewer, MethodOIDC)
+	if err := s.UpdateUser(ctx, b.ID, "", authz.Viewer, MethodOIDC, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRole(ctx, b.ID, authz.Operator, MethodOIDC); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disabled user: %v", err)
+	}
+	got, err := s.UserByEmail(ctx, "b@example.nl")
+	if err != nil || got.Enabled || got.Role != authz.Viewer {
+		t.Fatalf("disabled user changed: %+v %v", got, err)
+	}
+}
+
 // A user the role claim no longer puts in any role group loses what the
 // old role gave at the refused sign-in: their sessions and API tokens.
 // A sign-in with their address from another provider account touches

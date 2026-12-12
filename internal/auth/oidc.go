@@ -603,10 +603,14 @@ func (s *Service) providerUser(ctx context.Context, cfg OIDCConfig, c idClaims) 
 	}
 	if mapped && role != u.Role {
 		// The last enabled admin keeps the role: the provider must not
-		// leave the instance without one.
-		switch err := s.UpdateUser(ctx, u.ID, u.Name, role, u.Method, true); {
+		// leave the instance without one. Only the role is written, and
+		// only while the user is still enabled with this method, so an
+		// admin's disable or method switch since the read above stands.
+		switch err := s.SetRole(ctx, u.ID, role, cfg.Method()); {
 		case err == nil:
 			out.OldRole, u.Role = u.Role, role
+		case errors.Is(err, ErrNotFound):
+			return User{}, out, ErrNotAllowed
 		case !errors.Is(err, ErrLastAdmin):
 			return User{}, out, err
 		}
