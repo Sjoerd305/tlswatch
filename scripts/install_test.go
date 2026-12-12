@@ -324,6 +324,15 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 	}
 
 	// A release that does not become healthy is rolled back, the database too.
+	// The restore runs as the service user: a symbolic link the service
+	// user put at the restore name is replaced, not followed by root.
+	victim := filepath.Join(tmp, "victim")
+	if err := os.WriteFile(victim, []byte("root's file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(root, db+".restore")); err != nil {
+		t.Fatal(err)
+	}
 	out, err = run(script, "--version", "v0.4.0")
 	if err == nil || !strings.Contains(out, "so v0.3.0 runs again, on the database from before the upgrade") {
 		t.Errorf("failed upgrade: %v\n%s", err, out)
@@ -338,7 +347,19 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 	if got := read(db + "-wal"); got != "wal of v0.3.0\n" {
 		t.Errorf("the -wal file of the failed version was kept: %q", got)
 	}
-	calls()
+	if b, err := os.ReadFile(victim); err != nil || string(b) != "root's file\n" {
+		t.Errorf("the restore followed a symbolic link: %q %v", b, err)
+	}
+	if exists(db + ".restore") {
+		t.Error("the restore file was left behind")
+	}
+	if fi, err := os.Lstat(filepath.Join(root, db)); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Errorf("restored database: %v %v", fi, err)
+	}
+	c = calls()
+	if !strings.Contains(c, "runuser -u tlswatch sh -c umask") || strings.Contains(c, "chown tlswatch:tlswatch "+filepath.Join(root, db)) {
+		t.Errorf("the restore did not run as the service user:\n%s", c)
+	}
 
 	// An older release, or one below the floor, is refused.
 	for v, want := range map[string]string{"v0.2.0": "newer than v0.2.0", "v0.1.0": "installs v0.1.6 and newer"} {

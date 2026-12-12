@@ -32,6 +32,11 @@ const MaxSize = 50 << 20
 // Timeout bounds one fetch.
 const Timeout = 30 * time.Second
 
+// Skew is how far the clock of the CA may differ from ours: a CRL whose
+// next update passed less than this ago, or whose this-update lies less
+// than this ahead, is still taken.
+const Skew = time.Hour
+
 // ErrTooLarge refuses a CRL over MaxSize.
 var ErrTooLarge = errors.New("the CRL is larger than 50 MB")
 
@@ -138,8 +143,11 @@ var (
 // Check parses data (DER, or PEM) as the CRL found at u and verifies that
 // issuer signed it. A partitioned CRL must name u as its distribution
 // point, so another partition of the same CA, validly signed but without
-// the leaf, is not taken for it; a delta CRL is refused.
-func Check(data []byte, issuer *x509.Certificate, u string) (*x509.RevocationList, error) {
+// the leaf, is not taken for it; a delta CRL is refused. A CRL past its
+// next update, or issued after now, is refused (RFC 5280, 6.3.3), so an
+// old CRL signed before the leaf was revoked cannot be replayed as the
+// current one.
+func Check(data []byte, issuer *x509.Certificate, u string, now time.Time) (*x509.RevocationList, error) {
 	if b, _ := pem.Decode(data); b != nil && b.Type == "X509 CRL" {
 		data = b.Bytes
 	}
@@ -152,6 +160,12 @@ func Check(data []byte, issuer *x509.Certificate, u string) (*x509.RevocationLis
 	}
 	if err := rl.CheckSignatureFrom(issuer); err != nil {
 		return nil, fmt.Errorf("signature not valid: %w", err)
+	}
+	if !rl.NextUpdate.IsZero() && now.After(rl.NextUpdate.Add(Skew)) {
+		return nil, fmt.Errorf("expired: its next update was %s", rl.NextUpdate.UTC().Format(time.DateTime))
+	}
+	if rl.ThisUpdate.After(now.Add(Skew)) {
+		return nil, fmt.Errorf("issued in the future, %s", rl.ThisUpdate.UTC().Format(time.DateTime))
 	}
 	for _, ext := range rl.Extensions {
 		switch {

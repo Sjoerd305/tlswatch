@@ -444,12 +444,13 @@ if ! healthy; then
 		mv -f "$ROOT$BIN.prev" "$ROOT$BIN"
 		# The new version migrated the database at start, and an older
 		# one refuses a newer schema: the backup goes back too.
+		# The directory belongs to the service user, who could have put a
+		# symbolic link at any name in it, so the restore runs as that
+		# user and never as root.
 		if [ -n "$BACKUP" ]; then
-			cp "$ROOT$BACKUP" "$ROOT$DB.restore"
-			chmod 0600 "$ROOT$DB.restore"
-			chown "$OWNER" "$ROOT$DB.restore"
-			mv -f "$ROOT$DB.restore" "$ROOT$DB"
-			rm -f "$ROOT$DB-wal" "$ROOT$DB-shm"
+			# shellcheck disable=SC2016
+			runuser -u "$SVC_USER" -- sh -c 'umask 077 && rm -f "$2.restore" && cp "$1" "$2.restore" && mv -f "$2.restore" "$2" && rm -f "$2-wal" "$2-shm"' sh "$ROOT$BACKUP" "$ROOT$DB" ||
+				die "tlswatch $VERSION did not answer its health check, and the database could not be restored from $BACKUP; ${INSTALLED:-the previous version} is back in place but not started. See journalctl -u tlswatch."
 			echo "restored the database from $BACKUP"
 		fi
 		systemctl start tlswatch.service || true

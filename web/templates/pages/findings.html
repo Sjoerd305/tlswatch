@@ -73,7 +73,7 @@
 {{/* finding-row: one row of the findings table. frag{P, Item: findingRow}; the page data is P.Data. */}}
 {{define "finding-row"}}{{$p := .P}}{{$d := $p.Data}}{{$f := .Item}}{{$acked := $f.Acked $p.Now}}
         <tr class="{{if and $d.Sel (eq $d.Sel.F.ID $f.ID)}}sel{{else if or $acked $d.Resolved}}muted{{end}}" data-search="{{$f.Search}}"{{$f.SortAttrs}}{{if $f.Hidden}} hidden{{end}}>
-          {{- if $d.Bulk}}<td class="chk m-lead" data-label=""><label class="rowcheck"><input type="checkbox" name="id" value="{{$f.ID}}" form="bulk-ack" aria-label="Select {{lower $f.Kind.Label}} on {{$f.TargetName}}"></label></td>{{end}}
+          {{- if $d.Bulk}}<td class="chk m-lead" data-label=""><label class="rowcheck"><input type="checkbox" name="id" value="{{$f.ID}}" form="bulk-ack" aria-label="Select {{lower $f.Kind.Label}} on {{$f.TargetName}}"></label>{{if $f.Kind.AckResolves}}<input type="hidden" name="fp-{{$f.ID}}" value="{{$f.Fingerprint}}" form="bulk-ack">{{end}}</td>{{end}}
           <td data-label="Severity" class="m-lead"><span class="pill {{$f.Severity.Class}}">{{$f.Severity.Short}}</span></td>
           <td data-label="Finding" class="wrap m-full"><div class="strong">{{$f.Kind.Label}}</div><div class="muted wrap-any">{{$f.Details}}</div></td>
           <td data-label="Target" class="wrap m-lead">{{template "finding-subject" (frag $p $f)}}<div class="mono small muted">{{$f.HostPort}}</div></td>

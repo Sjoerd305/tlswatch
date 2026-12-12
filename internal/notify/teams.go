@@ -45,7 +45,7 @@ func (s *TeamsSender) Send(ctx context.Context, m Message) error {
 	if color == "" {
 		color = "Default"
 	}
-	blocks := []map[string]any{{"type": "TextBlock", "text": m.Subject, "weight": "Bolder", "size": "Medium", "wrap": true, "color": color}}
+	blocks := []map[string]any{{"type": "TextBlock", "text": teamsNoLinks(m.Subject), "weight": "Bolder", "size": "Medium", "wrap": true, "color": color}}
 	text := strings.TrimRight(m.Body, "\n")
 	if len(text) > teamsMaxText {
 		text = text[:teamsMaxText] + "\n…"
@@ -54,7 +54,7 @@ func (s *TeamsSender) Send(ctx context.Context, m Message) error {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		blocks = append(blocks, map[string]any{"type": "TextBlock", "text": line, "wrap": true, "spacing": "None"})
+		blocks = append(blocks, map[string]any{"type": "TextBlock", "text": teamsNoLinks(line), "wrap": true, "spacing": "None"})
 	}
 	card := map[string]any{
 		"type": "message",
@@ -87,4 +87,13 @@ func (s *TeamsSender) redact(err error) error {
 		q = u.RawQuery
 	}
 	return redactErr(err, s.S.WebhookURL, url.PathEscape(s.S.WebhookURL), secretPath(s.S.WebhookURL), q)
+}
+
+// teamsNoLinks puts a word joiner between "]" and "(": a text block reads
+// Markdown, and a certificate field or target name such as
+// "[Renew](https://evil.example)" must not become a link with a label of
+// its choosing in a trusted alert. The text reads the same; a bare URL is
+// still shown, and linked, in full.
+func teamsNoLinks(s string) string {
+	return strings.ReplaceAll(s, "](", "]\u2060(")
 }
