@@ -937,6 +937,42 @@ func TestScanOnNode(t *testing.T) {
 	}
 }
 
+// A probe result from a node is bounded as an SSH result is: an IP that is
+// not an address fails the job, texts are clipped and stripped of control
+// characters, and the name lists have a limit.
+func TestProbeResultDecodeBounds(t *testing.T) {
+	req := probe.Request{Host: "app.internal.example", Port: 443, Protocol: probe.TLS}
+	long := strings.Repeat("x", 1<<20)
+	var many []string
+	for range 1000 {
+		many = append(many, "TLS_RSA_WITH_RC4_128_SHA\x00"+long)
+	}
+	w := ProbeResult{DNSError: "dns\x1b[31m" + long, SkippedIPv6: append([]string{"2001:db8::1"}, many...), Addresses: []Address{{
+		IP: "10.0.3.5", ErrorKind: probe.ErrHandshake, Error: "bad\x00" + long, TLSVersion: long, Cipher: long, VerifyError: long,
+		Legacy: many, SuiteNames: many,
+	}}}
+	res, err := w.Decode(req, time.Now())
+	if err != nil || len(res.Addresses) != 1 {
+		t.Fatalf("%+v: %v", res, err)
+	}
+	if len(res.DNSError) > core.TextMax || strings.ContainsRune(res.DNSError, 0x1b) || len(res.SkippedIPv6) != 17 || res.SkippedIPv6[0] != "2001:db8::1" || len(res.SkippedIPv6[1]) > core.ShortMax {
+		t.Fatalf("result texts not bounded: dns %d, skipped %d", len(res.DNSError), len(res.SkippedIPv6))
+	}
+	a := res.Addresses[0]
+	if !strings.HasPrefix(a.Error, "badx") || len(a.Error) > core.TextMax || len(a.VerifyError) > core.TextMax || len(a.TLSVersion) > core.ShortMax || len(a.Cipher) > core.ShortMax {
+		t.Fatalf("address texts not bounded: %d %d %d %d", len(a.Error), len(a.VerifyError), len(a.TLSVersion), len(a.Cipher))
+	}
+	if len(a.Legacy) != probeNamesMax || len(a.SuiteNames) != probeNamesMax || len(a.SuiteNames[0]) > 64 || a.SuiteNames[0] != "TLS_RSA_WITH_RC4_128_SHA?"+strings.Repeat("x", 39) {
+		t.Fatalf("names not bounded: %d %d %q", len(a.Legacy), len(a.SuiteNames), a.SuiteNames[0])
+	}
+	for _, ip := range []string{"", "not an address", "10.0.3.5\n<script>"} {
+		w := ProbeResult{Addresses: []Address{{IP: ip, ErrorKind: probe.ErrConnect, Error: "refused"}}}
+		if _, err := w.Decode(req, time.Now()); err == nil {
+			t.Fatalf("IP %q accepted", ip)
+		}
+	}
+}
+
 // A scan hit decodes by its kind: an SSH hit needs an identification line
 // and no chain, a TLS hit a chain, and the protocol of a TLS hit follows
 // from its port.
