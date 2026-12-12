@@ -315,7 +315,7 @@ func TestGoogleSignInHandlers(t *testing.T) {
 		t.Fatalf("auth URL: %s", loc)
 	}
 	st := cookieNamed(rec, oidcCookie)
-	if st == nil || !st.HttpOnly || st.Path != "/auth/google" || st.MaxAge <= 0 || st.MaxAge > 600 {
+	if st == nil || !st.HttpOnly || st.Path != "/" || st.MaxAge <= 0 || st.MaxAge > 600 {
 		t.Fatalf("state cookie: %+v", st)
 	}
 	callback := func(query string, c *http.Cookie) *httptest.ResponseRecorder {
@@ -354,6 +354,47 @@ func TestGoogleSignInHandlers(t *testing.T) {
 		if body := hs.signedOut("GET", "/login?error="+q, nil, nil).Body.String(); !strings.Contains(body, want) {
 			t.Errorf("/login?error=%s lacks %q", q, want)
 		}
+	}
+}
+
+// Over HTTPS the single sign-on state cookie carries the __Host- prefix, so
+// a state someone planted under the bare name, from a sibling subdomain or
+// over plain HTTP, never completes a sign-in in another person's browser.
+func TestSSOStateCookieHostPrefix(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	if err := hs.srv.Settings.SaveSignIn(ctx, config.SignIn{GoogleClientID: "cid.apps.googleusercontent.com", GoogleClientSecret: "gsecret"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := hs.srv.Settings.SaveGeneral(ctx, config.General{BaseURL: "https://tlswatch.example.nl"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := hs.signedOut("GET", "/auth/google", nil, nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	if c := cookieNamed(rec, oidcCookie); c != nil {
+		t.Fatalf("state cookie set under the bare name over HTTPS: %+v", c)
+	}
+	st := cookieNamed(rec, "__Host-"+oidcCookie)
+	if st == nil || !st.Secure || !st.HttpOnly || st.Path != "/" || st.Domain != "" {
+		t.Fatalf("state cookie: %+v", st)
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	// An error from the provider reads the cookie first, so the redirect
+	// tells whether the cookie was taken: "expired" means it was not.
+	query := "?error=access_denied&state=" + url.QueryEscape(loc.Query().Get("state"))
+	planted := &http.Cookie{Name: oidcCookie, Value: st.Value}
+	rec = hs.signedOut("GET", "/auth/google/callback"+query, nil, planted)
+	if got := rec.Header().Get("Location"); got != "/login?error=expired" {
+		t.Errorf("planted bare-named state cookie was read: %s", got)
+	}
+	rec = hs.signedOut("GET", "/auth/google/callback"+query, nil, st)
+	if got := rec.Header().Get("Location"); got != "/login?error=google" {
+		t.Errorf("__Host- state cookie: %s", got)
+	}
+	if c := cookieNamed(rec, "__Host-"+oidcCookie); c == nil || c.MaxAge >= 0 || c.Path != "/" {
+		t.Errorf("callback does not clear the state cookie: %+v", c)
 	}
 }
 
