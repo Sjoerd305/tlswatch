@@ -265,12 +265,14 @@ func TestUpgradeFromOldestRelease(t *testing.T) {
 	// signing secret (stored sealed), a check and the alert it sends.
 	o := start(t, old, dir)
 	o.submit("/setup", "/setup", url.Values{"email": {email}, "name": {"Admin"}, "password": {password}, "password2": {password}})
+	// The channel comes first: a new target is checked at once, and a
+	// finding opened before the channel exists never alerts it.
+	o.submit("/settings/channels?new=webhook", "/settings/channels", url.Values{"name": {"Hook"}, "url": {hookSrv.URL + "/alerts"},
+		"secret": {secret}, "min_severity": {"info"}})
 	o.submit("/targets/bulk-add", "/targets/bulk-add", url.Values{"hosts": {targetAddr + " Upgrade target"}})
 	if !strings.Contains(o.get("/targets"), "Upgrade target") {
 		t.Fatal("the old release did not add the target")
 	}
-	o.submit("/settings/channels?new=webhook", "/settings/channels", url.Values{"name": {"Hook"}, "url": {hookSrv.URL + "/alerts"},
-		"secret": {secret}, "min_severity": {"info"}})
 	o.submit("/targets/1", "/targets/1/check", nil)
 	waitFor(t, "the old release's alert", 90*time.Second, func() bool { return h.count() > 0 })
 	alerted := h.count()

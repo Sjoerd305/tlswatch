@@ -1241,17 +1241,22 @@ func TestSSHOnNode(t *testing.T) {
 		t.Fatalf("bad key: %v", err)
 	}
 
+	// The node stops first: it reports its facts when it starts, and a
+	// report that lands late would put the ssh kind back.
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
 	// A node from before SSH targets is refused before anything is queued.
 	if _, err := e.core.DB.W.Exec("UPDATE nodes SET facts = '{\"kinds\":[\"probe\",\"scan\",\"crl\"]}' WHERE id = ?", n.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.disp.Refresh(ctx, n.ID)
-	if _, err := e.disp.ProbeSSH(sctx, n.ID, req); !errors.Is(err, core.ErrNodeNoSSH) {
+	octx, ocancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer ocancel()
+	e.disp.Refresh(octx, n.ID)
+	if _, err := e.disp.ProbeSSH(octx, n.ID, req); !errors.Is(err, core.ErrNodeNoSSH) {
 		t.Fatalf("old node: %v", err)
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
 	}
 }
 
