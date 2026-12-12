@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -236,6 +237,36 @@ func TestInviteLink(t *testing.T) {
 	}
 }
 
+// A one-time password link for an account with TOTP sets the password but
+// gives no session: the browser goes on to the code screen, and only the
+// code signs in.
+func TestInviteLinkWithTOTPAsksForCode(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	u, tok := hs.inviteUser("totp@example.test")
+	setup, _ := hs.srv.Auth.BeginTOTP(u, "tlswatch")
+	if _, err := hs.srv.Auth.ConfirmTOTP(ctx, u, setup.Sealed, totpNow(t, setup.Secret, time.Now().Add(-30*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	csrfC, post := hs.signedOutForm("/invite?token=" + tok)
+	pw := "correct horse battery staple 53"
+	rec := post("/invite", url.Values{"token": {tok}, "password": {pw}, "password2": {pw}})
+	mfa := cookieNamed(rec, mfaCookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login/code" || cookieNamed(rec, sessionCookie) != nil || mfa == nil {
+		t.Fatalf("password link of a TOTP account: %d %s, session %v", rec.Code, rec.Header().Get("Location"), cookieNamed(rec, sessionCookie) != nil)
+	}
+	if _, err := hs.srv.Auth.Login(ctx, u.Email, pw, "192.0.2.51"); !errors.Is(err, auth.ErrSecondFactor) {
+		t.Errorf("password not set or TOTP lost: %v", err)
+	}
+	if rec := post("/invite", url.Values{"token": {tok}, "password": {pw}, "password2": {pw}}); rec.Code != http.StatusBadRequest {
+		t.Errorf("link used twice: %d", rec.Code)
+	}
+	rec = hs.req("POST", "/login/code", url.Values{"code": {totpNow(t, setup.Secret, time.Now())}, "csrf": {csrfC.Value}}, mfa, csrfC)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || cookieNamed(rec, sessionCookie) == nil {
+		t.Fatalf("code after the link: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
 // A link issued while the account had a password stops working once an
 // admin switches the account to Google sign-in: a Google user has no
 // password, and the link must not answer with a server error.
@@ -284,7 +315,7 @@ func TestGoogleSignInHandlers(t *testing.T) {
 		t.Fatalf("auth URL: %s", loc)
 	}
 	st := cookieNamed(rec, oidcCookie)
-	if st == nil || !st.HttpOnly || st.Path != "/auth/google" || st.MaxAge <= 0 || st.MaxAge > 600 {
+	if st == nil || !st.HttpOnly || st.Path != "/" || st.MaxAge <= 0 || st.MaxAge > 600 {
 		t.Fatalf("state cookie: %+v", st)
 	}
 	callback := func(query string, c *http.Cookie) *httptest.ResponseRecorder {
@@ -323,5 +354,94 @@ func TestGoogleSignInHandlers(t *testing.T) {
 		if body := hs.signedOut("GET", "/login?error="+q, nil, nil).Body.String(); !strings.Contains(body, want) {
 			t.Errorf("/login?error=%s lacks %q", q, want)
 		}
+	}
+}
+
+// Over HTTPS the single sign-on state cookie carries the __Host- prefix, so
+// a state someone planted under the bare name, from a sibling subdomain or
+// over plain HTTP, never completes a sign-in in another person's browser.
+func TestSSOStateCookieHostPrefix(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	if err := hs.srv.Settings.SaveSignIn(ctx, config.SignIn{GoogleClientID: "cid.apps.googleusercontent.com", GoogleClientSecret: "gsecret"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := hs.srv.Settings.SaveGeneral(ctx, config.General{BaseURL: "https://tlswatch.example.nl"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := hs.signedOut("GET", "/auth/google", nil, nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("start: %d", rec.Code)
+	}
+	if c := cookieNamed(rec, oidcCookie); c != nil {
+		t.Fatalf("state cookie set under the bare name over HTTPS: %+v", c)
+	}
+	st := cookieNamed(rec, "__Host-"+oidcCookie)
+	if st == nil || !st.Secure || !st.HttpOnly || st.Path != "/" || st.Domain != "" {
+		t.Fatalf("state cookie: %+v", st)
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	// An error from the provider reads the cookie first, so the redirect
+	// tells whether the cookie was taken: "expired" means it was not.
+	query := "?error=access_denied&state=" + url.QueryEscape(loc.Query().Get("state"))
+	planted := &http.Cookie{Name: oidcCookie, Value: st.Value}
+	rec = hs.signedOut("GET", "/auth/google/callback"+query, nil, planted)
+	if got := rec.Header().Get("Location"); got != "/login?error=expired" {
+		t.Errorf("planted bare-named state cookie was read: %s", got)
+	}
+	rec = hs.signedOut("GET", "/auth/google/callback"+query, nil, st)
+	if got := rec.Header().Get("Location"); got != "/login?error=google" {
+		t.Errorf("__Host- state cookie: %s", got)
+	}
+	if c := cookieNamed(rec, "__Host-"+oidcCookie); c == nil || c.MaxAge >= 0 || c.Path != "/" {
+		t.Errorf("callback does not clear the state cookie: %+v", c)
+	}
+}
+
+// Setting a password through a one-time link revokes the user's API
+// tokens unless they untick the box, which is shown ticked when they have
+// tokens; a form without the box revokes any made since.
+func TestInviteLinkRevokesAPITokens(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	alive := func(raw string) bool { _, err := hs.srv.Auth.APIAuth(ctx, raw, "192.0.2.1"); return err == nil }
+	pw := "correct horse battery staple 61"
+
+	u, tok := hs.inviteUser("reset@example.test")
+	if page := hs.signedOut("GET", "/invite?token="+tok, nil, nil).Body.String(); strings.Contains(page, `name="revoke_tokens"`) {
+		t.Fatal("the box is shown to a user without API tokens")
+	}
+	_, raw, err := hs.srv.Auth.CreateAPIToken(ctx, u, "ci", u.Role, auth.MinAPITokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := hs.signedOut("GET", "/invite?token="+tok, nil, nil).Body.String(); !strings.Contains(page, `name="revoke_tokens" value="1" checked`) {
+		t.Fatal("the box is not offered ticked to a user with API tokens")
+	}
+	_, post := hs.signedOutForm("/invite?token=" + tok)
+	if rec := post("/invite", url.Values{"token": {tok}, "password": {pw}, "password2": {pw}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set password: %d", rec.Code)
+	}
+	if alive(raw) {
+		t.Fatal("an API token survived a password set through a one-time link")
+	}
+
+	// Unticked, the tokens stay.
+	_, kept, err := hs.srv.Auth.CreateAPIToken(ctx, u, "ci", u.Role, auth.MinAPITokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := hs.do(authz.Admin, "POST", fmt.Sprintf("/settings/users/%d/link", u.ID), nil, true)
+	m := inviteRe.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		t.Fatalf("new link: %d", rec.Code)
+	}
+	_, post = hs.signedOutForm("/invite?token=" + m[1])
+	pw += "x"
+	if rec := post("/invite", url.Values{"token": {m[1]}, "password": {pw}, "password2": {pw}, "token_choice": {"1"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set password unticked: %d", rec.Code)
+	}
+	if !alive(kept) {
+		t.Fatal("a token was revoked with the box unticked")
 	}
 }

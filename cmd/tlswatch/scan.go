@@ -486,11 +486,22 @@ func scanCSV(rep scanReport) ([]byte, error) {
 		for _, f := range e.Findings {
 			fs = append(fs, f.Severity+": "+f.Kind+": "+f.Details)
 		}
-		_ = w.Write([]string{host, port, e.Protocol, e.ServerName, e.Status, e.Grade, days, e.NotAfter, e.Subject, e.Issuer,
-			strings.Join(e.SANs, " "), tlsv, e.SHA256, strings.Join(fs, "; "), e.Software})
+		_ = w.Write([]string{host, port, e.Protocol, csvSafe(e.ServerName), e.Status, e.Grade, days, e.NotAfter, csvSafe(e.Subject), csvSafe(e.Issuer),
+			csvSafe(strings.Join(e.SANs, " ")), tlsv, e.SHA256, csvSafe(strings.Join(fs, "; ")), csvSafe(e.Software)})
 	}
 	w.Flush()
 	return buf.Bytes(), w.Error()
+}
+
+// csvSafe defuses spreadsheet formulas in text the scanned hosts control
+// (names, subject, issuer, findings, SSH software), as the web exports do:
+// a cell starting with = + - @, a tab or a carriage return gets a leading
+// apostrophe. days_left is left alone, since it is negative once expired.
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
 }
 
 var fontURL = regexp.MustCompile(`url\("\.\./fonts/([a-z0-9-]+\.woff2)"\)`)

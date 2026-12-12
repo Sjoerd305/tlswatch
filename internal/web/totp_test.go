@@ -116,6 +116,39 @@ func TestTOTPSignIn(t *testing.T) {
 	}
 }
 
+// A sign-in waiting for its code ends when an admin resets the password
+// in the meantime: the old password no longer leads to a session.
+func TestTOTPSignInEndsWithPasswordReset(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	u, _ := hs.srv.Auth.UserByEmail(ctx, "operator@example.test")
+	pw := "correct horse battery staple 42"
+	if err := hs.srv.Auth.SetPassword(ctx, u.ID, pw); err != nil {
+		t.Fatal(err)
+	}
+	setup, _ := hs.srv.Auth.BeginTOTP(u, "tlswatch")
+	codes, err := hs.srv.Auth.ConfirmTOTP(ctx, u, setup.Sealed, totpNow(t, setup.Secret, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrfC := cookieNamed(hs.req("GET", "/login", nil), csrfCookie)
+	rec := hs.req("POST", "/login", url.Values{"email": {u.Email}, "password": {pw}, "csrf": {csrfC.Value}}, csrfC)
+	mfa := cookieNamed(rec, mfaCookie)
+	if mfa == nil {
+		t.Fatalf("password: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if err := hs.srv.Auth.SetPassword(ctx, u.ID, "a different horse battery 43"); err != nil {
+		t.Fatal(err)
+	}
+	rec = hs.req("POST", "/login/code", url.Values{"code": {codes[0]}, "csrf": {csrfC.Value}}, mfa, csrfC)
+	if rec.Header().Get("Location") != "/login?error=expired" || cookieNamed(rec, sessionCookie) != nil {
+		t.Fatalf("code after a password reset: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if n, _ := hs.srv.Auth.RecoveryCodesLeft(ctx, u.ID); n != auth.RecoveryCodes {
+		t.Fatalf("recovery code spent: %d left", n)
+	}
+}
+
 // A role an admin requires TOTP for sets it up before anything else; the
 // setup page shows a QR code, and confirming shows the recovery codes once.
 func TestTOTPRequiredAndSetup(t *testing.T) {
@@ -267,7 +300,7 @@ func TestOIDCSignInWeb(t *testing.T) {
 	rec := hs.req("GET", "/auth/oidc", nil)
 	loc, _ := url.Parse(rec.Header().Get("Location"))
 	state := cookieNamed(rec, oidcCookie)
-	if rec.Code != http.StatusFound || loc == nil || !strings.HasPrefix(loc.String(), idp.URL+"/auth?") || state == nil || state.Path != "/auth/oidc" ||
+	if rec.Code != http.StatusFound || loc == nil || !strings.HasPrefix(loc.String(), idp.URL+"/auth?") || state == nil || state.Path != "/" ||
 		loc.Query().Get("redirect_uri") != "http://example.com/auth/oidc/callback" {
 		t.Fatalf("start: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
@@ -288,5 +321,60 @@ func TestOIDCSignInWeb(t *testing.T) {
 	}
 	if body := hs.do(authz.Admin, "GET", "/settings/users", nil, false).Body.String(); !strings.Contains(body, "Keycloak") {
 		t.Fatal("users list does not name the provider")
+	}
+}
+
+// A callback with a replayed state and a junk code, or on a provider that
+// is not configured, is only logged; a refusal of an account the provider
+// vouched for is audited.
+func TestSSORefusalAuditedOnlyAfterToken(t *testing.T) {
+	hs := newHarness(t)
+	var claims map[string]any
+	var idp *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": idp.URL, "authorization_endpoint": idp.URL + "/auth", "token_endpoint": idp.URL + "/token"})
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.PostForm.Get("code") != "good" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		b, _ := json.Marshal(claims)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer",
+			"id_token": "e30." + base64.RawURLEncoding.EncodeToString(b) + ".sig"})
+	})
+	idp = httptest.NewTLSServer(mux)
+	defer idp.Close()
+	hs.srv.Auth.HTTPClient = idp.Client()
+	f := url.Values{"section": {"oidc"}, "oidc_name": {"Keycloak"}, "oidc_issuer": {idp.URL}, "oidc_client_id": {"cid"}, "oidc_client_secret": {"cs"}}
+	if rec := hs.do(authz.Admin, "POST", "/settings/signin", f, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	refused := func() int { return hs.count("SELECT COUNT(*) FROM audit WHERE action = 'user.signin.refused'") }
+	state := cookieNamed(hs.req("GET", "/auth/oidc", nil), oidcCookie)
+	sealed, _ := hs.srv.Auth.OpenState(state.Value)
+	for i := 0; i < 5; i++ {
+		rec := hs.req("GET", "/auth/oidc/callback?code=junk&state="+url.QueryEscape(sealed.State), nil, state)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login?error=oidc" {
+			t.Fatalf("junk code: %d %s", rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	// The same cookie on the callback of Google, which is not configured.
+	hs.req("GET", "/auth/google/callback?code=junk&state="+url.QueryEscape(sealed.State), nil, state)
+	if n := refused(); n != 0 {
+		t.Fatalf("%d audit rows for refusals anyone can make", n)
+	}
+	claims = map[string]any{"iss": idp.URL, "sub": "1", "aud": "cid", "exp": time.Now().Add(time.Hour).Unix(), "nonce": sealed.Nonce,
+		"email": "stranger@example.test"}
+	if rec := hs.req("GET", "/auth/oidc/callback?code=good&state="+url.QueryEscape(sealed.State), nil, state); cookieNamed(rec, sessionCookie) != nil {
+		t.Fatal("signed in without an account")
+	}
+	if n := refused(); n != 1 {
+		t.Fatalf("%d audit rows for a refused account, want 1", n)
 	}
 }
