@@ -14,7 +14,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,5 +190,55 @@ func TestFetch(t *testing.T) {
 	refusing := NewClient(func(net.IP) error { return errors.New("not here") })
 	if _, err := Fetch(ctx, refusing, srv.URL+"/ok.crl"); err == nil || !strings.Contains(err.Error(), "not here") {
 		t.Errorf("refused address: %v", err)
+	}
+}
+
+// A direct client never goes through HTTP_PROXY, so allow judges the CRL
+// host and not the proxy. The proxy from the environment is read once per
+// process, so the fetches run in a child test process with it set.
+func TestDirectClientSkipsProxy(t *testing.T) {
+	const target = "http://192.0.2.1/ca.crl"
+	refuse := func(ip net.IP) error {
+		if ip.Equal(net.ParseIP("192.0.2.1")) {
+			return errors.New("not here")
+		}
+		return nil
+	}
+	if os.Getenv("TLSWATCH_CRL_PROXY_CHILD") == "1" {
+		ctx := context.Background()
+		// Through the proxy, allow sees only the proxy's loopback address.
+		if b, err := Fetch(ctx, NewClient(refuse), target); err != nil || string(b) != "from the proxy" {
+			t.Fatalf("proxied client: %q %v", b, err)
+		}
+		if b, err := Fetch(ctx, NewDirectClient(refuse), target); err == nil || !strings.Contains(err.Error(), "not here") {
+			t.Fatalf("direct client went through the proxy: %q %v", b, err)
+		}
+		return
+	}
+	var mu sync.Mutex
+	var seen []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.String())
+		mu.Unlock()
+		w.Write([]byte("from the proxy"))
+	}))
+	defer proxy.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDirectClientSkipsProxy$", "-test.v")
+	env := []string{"TLSWATCH_CRL_PROXY_CHILD=1", "HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL}
+	for _, kv := range os.Environ() {
+		k := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
+		if k != "HTTP_PROXY" && k != "NO_PROXY" && k != "REQUEST_METHOD" {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != target {
+		t.Fatalf("the proxy saw %q, want only the proxied client's request", seen)
 	}
 }

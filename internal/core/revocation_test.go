@@ -284,3 +284,17 @@ func TestCRLOfUntrustedChainOnlyFromPublicAddresses(t *testing.T) {
 		t.Fatalf("unverified refs %+v", refs)
 	}
 }
+
+// The CRL of a chain that did not verify is fetched directly, never
+// through HTTPS_PROXY, so the public-address rule judges the CRL host and
+// not the proxy. A trusted chain's CRL keeps the proxy.
+func TestServerCRLClientProxy(t *testing.T) {
+	if p := serverCRLClient(false, true).Transport.(*http.Transport).Proxy; p != nil {
+		t.Error("an untrusted chain's CRL is fetched through the proxy")
+	}
+	for _, local := range []bool{false, true} {
+		if p := serverCRLClient(local, false).Transport.(*http.Transport).Proxy; p == nil {
+			t.Errorf("allowLocal %v: a trusted chain's CRL ignores the proxy", local)
+		}
+	}
+}
