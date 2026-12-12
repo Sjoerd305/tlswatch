@@ -605,19 +605,19 @@ func (s *Service) countFailure(ctx context.Context, id int64, ip string, known b
 	lk := lockState{knownDevice: known}
 	// Counted in one statement, so attempts in parallel all count; a
 	// failure from a trusted source also counts towards their own cap.
-	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1, trusted_failed = trusted_failed + (? OR (? != '' AND last_good_ip = ?)) WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed",
-		boolInt(known), ip, ip, id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
+	// The count keeps running through the lock: every further maxFailures
+	// locks again. The lock is written in the same statement, so
+	// reserveAttempt never reads a count that calls for a lock before the
+	// lock itself.
+	if err := s.DB.W.QueryRowContext(ctx, `UPDATE users SET failed_count = failed_count + 1,
+		trusted_failed = trusted_failed + (? OR (? != '' AND last_good_ip = ?)),
+		locked_until = CASE WHEN (failed_count + 1) % ? = 0 THEN ? ELSE locked_until END
+		WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed`,
+		boolInt(known), ip, ip, maxFailures, now+int64(lockDuration/time.Second), id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
 		return err
 	}
-	if failed%maxFailures == 0 {
-		// The count keeps running through the lock: every further
-		// maxFailures locks again.
-		if _, err := s.DB.W.ExecContext(ctx, "UPDATE users SET locked_until = ? WHERE id = ?", now+int64(lockDuration/time.Second), id); err != nil {
-			return err
-		}
-		if !lk.spares(ip) {
-			return ErrLocked
-		}
+	if failed%maxFailures == 0 && !lk.spares(ip) {
+		return ErrLocked
 	}
 	if lk.trustedFailed >= hardMaxFailures && lk.trusted(ip) {
 		return ErrLocked
