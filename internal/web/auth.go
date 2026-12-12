@@ -459,6 +459,20 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.Core.Audit(r.Context(), d.User.Email, "user.password", "user "+d.User.Email, detail)
+	// The link replaces only the password: an account with TOTP still
+	// gives its code before it gets a session, as at /login. The user is
+	// read again so the sign-in state carries the new password's stamp.
+	if d.User.HasTOTP() {
+		u, err := s.Auth.UserByID(r.Context(), d.User.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		https := info(r).https
+		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u, "/"), "/", 300)
+		http.Redirect(w, r, "/login/code", http.StatusSeeOther)
+		return
+	}
 	s.startSession(w, r, d.User, "/")
 }
 

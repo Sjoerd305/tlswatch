@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -233,6 +234,36 @@ func TestInviteLink(t *testing.T) {
 	}
 	if rec := post("/invite", url.Values{"token": {tok3}, "password": {pw}, "password2": {pw}}); rec.Code != http.StatusBadRequest {
 		t.Errorf("a deleted user's link: %d", rec.Code)
+	}
+}
+
+// A one-time password link for an account with TOTP sets the password but
+// gives no session: the browser goes on to the code screen, and only the
+// code signs in.
+func TestInviteLinkWithTOTPAsksForCode(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	u, tok := hs.inviteUser("totp@example.test")
+	setup, _ := hs.srv.Auth.BeginTOTP(u, "tlswatch")
+	if _, err := hs.srv.Auth.ConfirmTOTP(ctx, u, setup.Sealed, totpNow(t, setup.Secret, time.Now().Add(-30*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	csrfC, post := hs.signedOutForm("/invite?token=" + tok)
+	pw := "correct horse battery staple 53"
+	rec := post("/invite", url.Values{"token": {tok}, "password": {pw}, "password2": {pw}})
+	mfa := cookieNamed(rec, mfaCookie)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login/code" || cookieNamed(rec, sessionCookie) != nil || mfa == nil {
+		t.Fatalf("password link of a TOTP account: %d %s, session %v", rec.Code, rec.Header().Get("Location"), cookieNamed(rec, sessionCookie) != nil)
+	}
+	if _, err := hs.srv.Auth.Login(ctx, u.Email, pw, "192.0.2.51"); !errors.Is(err, auth.ErrSecondFactor) {
+		t.Errorf("password not set or TOTP lost: %v", err)
+	}
+	if rec := post("/invite", url.Values{"token": {tok}, "password": {pw}, "password2": {pw}}); rec.Code != http.StatusBadRequest {
+		t.Errorf("link used twice: %d", rec.Code)
+	}
+	rec = hs.req("POST", "/login/code", url.Values{"code": {totpNow(t, setup.Secret, time.Now())}, "csrf": {csrfC.Value}}, mfa, csrfC)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || cookieNamed(rec, sessionCookie) == nil {
+		t.Fatalf("code after the link: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
