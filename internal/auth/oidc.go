@@ -331,6 +331,11 @@ func (c idClaims) claimValues(name string) ([]string, bool) {
 type OIDCOutcome struct {
 	Created bool
 	OldRole authz.Role // set when the role claim changed the role
+	// Revoked is set when the role claim refused a user it no longer
+	// maps to a role: their sessions ended and RevokedTokens API tokens
+	// were deleted. The user is returned with the error.
+	Revoked       bool
+	RevokedTokens int64
 }
 
 // OIDCFinish completes the callback: it checks the state, exchanges the code
@@ -506,6 +511,52 @@ func (s *Service) bindSubject(ctx context.Context, id int64, iss, sub string) er
 	return nil
 }
 
+// revokeUnmapped ends the sessions and deletes the API tokens of the user
+// the provider now puts in none of the role groups: the role claim
+// decides the role, so what was issued under the old one must not outlast
+// it. Only the user bound to this provider account (issuer and subject)
+// is touched, so a sign-in with someone else's address cannot end their
+// access, and the last enabled admin keeps theirs, as they keep the role.
+func (s *Service) revokeUnmapped(ctx context.Context, cfg OIDCConfig, c idClaims) (User, int64, bool, error) {
+	if c.Iss == "" || c.Sub == "" {
+		return User{}, 0, false, nil
+	}
+	u, err := s.UserByEmail(ctx, c.Email)
+	if errors.Is(err, ErrNotFound) {
+		return User{}, 0, false, nil
+	}
+	if err != nil {
+		return User{}, 0, false, err
+	}
+	if !u.Enabled || u.Method != cfg.Method() {
+		return User{}, 0, false, nil
+	}
+	var iss, sub string
+	if err := s.DB.W.QueryRowContext(ctx, "SELECT oidc_issuer, oidc_subject FROM users WHERE id = ?", u.ID).Scan(&iss, &sub); err != nil {
+		return User{}, 0, false, err
+	}
+	if iss != c.Iss || sub == "" || subtle.ConstantTimeCompare([]byte(sub), []byte(c.Sub)) != 1 {
+		return User{}, 0, false, nil
+	}
+	if u.Role == authz.Admin {
+		var admins int
+		if err := s.DB.W.QueryRowContext(ctx, "SELECT count(*) FROM users WHERE role = 'admin' AND enabled = 1").Scan(&admins); err != nil {
+			return User{}, 0, false, err
+		}
+		if admins <= 1 {
+			return User{}, 0, false, nil
+		}
+	}
+	if err := s.DeleteUserSessions(ctx, u.ID); err != nil {
+		return User{}, 0, false, err
+	}
+	n, err := s.DeleteUserAPITokens(ctx, u.ID)
+	if err != nil {
+		return User{}, 0, false, err
+	}
+	return u, n, true, nil
+}
+
 // providerUser returns the enabled user of the provider's login method
 // with the token's e-mail address, taking the name from the token when
 // none is set, the role from the role claim when one is configured, and
@@ -518,6 +569,14 @@ func (s *Service) providerUser(ctx context.Context, cfg OIDCConfig, c idClaims) 
 		values, _ := c.claimValues(cfg.RoleClaim)
 		role, mapped = cfg.role(values)
 		if !mapped {
+			u, n, revoked, err := s.revokeUnmapped(ctx, cfg, c)
+			if err != nil {
+				return User{}, out, err
+			}
+			if revoked {
+				out.Revoked, out.RevokedTokens = true, n
+				return u, out, ErrNotAllowed
+			}
 			return User{}, out, ErrNotAllowed
 		}
 	}
@@ -544,10 +603,14 @@ func (s *Service) providerUser(ctx context.Context, cfg OIDCConfig, c idClaims) 
 	}
 	if mapped && role != u.Role {
 		// The last enabled admin keeps the role: the provider must not
-		// leave the instance without one.
-		switch err := s.UpdateUser(ctx, u.ID, u.Name, role, u.Method, true); {
+		// leave the instance without one. Only the role is written, and
+		// only while the user is still enabled with this method, so an
+		// admin's disable or method switch since the read above stands.
+		switch err := s.SetRole(ctx, u.ID, role, cfg.Method()); {
 		case err == nil:
 			out.OldRole, u.Role = u.Role, role
+		case errors.Is(err, ErrNotFound):
+			return User{}, out, ErrNotAllowed
 		case !errors.Is(err, ErrLastAdmin):
 			return User{}, out, err
 		}

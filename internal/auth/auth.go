@@ -74,6 +74,10 @@ type User struct {
 	// LockedUntil is set by ListUsers: the end of a lockout after too many
 	// failed sign-ins, or 0.
 	LockedUntil int64
+
+	// pwStamp identifies the password hash the user was loaded with, so
+	// a sign-in waiting for its code ends when the password changes.
+	pwStamp string
 }
 
 // HasTOTP reports whether the user signs in with a TOTP code as well.
@@ -163,7 +167,17 @@ func scanUser(r rowScanner, extra ...any) (User, string, error) {
 	u.Role = authz.Role(role)
 	u.Enabled = enabled == 1
 	u.HasPassword = hash != ""
+	u.pwStamp = passwordStamp(hash)
 	return u, hash, err
+}
+
+// passwordStamp is a short fingerprint of a password hash; a new password
+// gives a new stamp.
+func passwordStamp(hash string) string {
+	if hash == "" {
+		return ""
+	}
+	return hashToken("password\x00" + hash)[:32]
 }
 
 // NormalizeEmail validates and lowercases an e-mail address.
@@ -244,9 +258,9 @@ func (s *Service) CountUsers(ctx context.Context) (int, error) {
 }
 
 // UpdateUser changes a user's name, role, method and status. Disabling a
-// user ends their sessions and revokes their API tokens; switching to single sign-on (Google or OpenID
-// Connect) removes the password, TOTP, the sessions and the password
-// links. The last enabled admin can be neither demoted nor disabled.
+// user ends their sessions and revokes their API tokens; switching the
+// login method does the same, and switching to single sign-on (Google or
+// OpenID Connect) also removes the password, TOTP and the password links. The last enabled admin can be neither demoted nor disabled.
 func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role authz.Role, method string, enabled bool) error {
 	if _, err := authz.ParseRole(string(role)); err != nil {
 		return err
@@ -300,8 +314,9 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role au
 		}
 	}
 	// Disabling revokes the API tokens: enabling again does not bring
-	// them back.
-	if !enabled {
+	// them back. So does switching the method: tokens made under the old
+	// credentials must not outlast them.
+	if !enabled || switched {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM api_tokens WHERE user_id = ?", id); err != nil {
 			return err
 		}
@@ -312,6 +327,47 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, name string, role au
 				return err
 			}
 		}
+	}
+	return tx.Commit()
+}
+
+// SetRole gives a user another role, as a provider's role claim does at
+// sign-in. Unlike UpdateUser it leaves the name, method and status alone
+// and only changes a user who is still enabled with the given login
+// method, so a disable or method switch an admin made since the user was
+// read is kept: such a user gives ErrNotFound. The last enabled admin
+// cannot be demoted.
+func (s *Service) SetRole(ctx context.Context, id int64, role authz.Role, method string) error {
+	if _, err := authz.ParseRole(string(role)); err != nil {
+		return err
+	}
+	tx, err := s.DB.W.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var curRole string
+	if err := tx.QueryRowContext(ctx, "SELECT role FROM users WHERE id = ? AND enabled = 1 AND method = ?", id, method).Scan(&curRole); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if curRole == string(authz.Admin) && role != authz.Admin {
+		var admins int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM users WHERE role = 'admin' AND enabled = 1").Scan(&admins); err != nil {
+			return err
+		}
+		if admins <= 1 {
+			return ErrLastAdmin
+		}
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE users SET role = ? WHERE id = ? AND enabled = 1 AND method = ?", string(role), id, method)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return tx.Commit()
 }
@@ -410,6 +466,12 @@ func boolInt(b bool) int {
 // Login checks a local e-mail and password. Every failure that could reveal
 // whether the account exists returns ErrInvalidCredentials.
 func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error) {
+	return s.LoginDevice(ctx, email, pw, ip, "")
+}
+
+// LoginDevice is Login from a browser that presents device, the token
+// SealDevice gave it after an earlier sign-in, or "".
+func (s *Service) LoginDevice(ctx context.Context, email, pw, ip, device string) (User, error) {
 	now := s.now()
 	releaseIP, ok := s.reserveIP(ip, now)
 	if !ok {
@@ -428,7 +490,8 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	if err != nil {
 		return User{}, err
 	}
-	release, err := s.reserveAttempt(ctx, u.ID, ip, now)
+	known := s.knownDevice(device, u.ID, hash)
+	release, err := s.reserveAttempt(ctx, u.ID, ip, known, now)
 	if errors.Is(err, ErrLocked) {
 		VerifyPassword(dummyHash(), pw)
 	}
@@ -442,7 +505,7 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 	defer release()
 	if !VerifyPassword(hash, pw) {
 		s.ipFail(ip, now)
-		return User{}, s.countFailure(ctx, u.ID, ip, now, ErrInvalidCredentials)
+		return User{}, s.countFailure(ctx, u.ID, ip, known, now, ErrInvalidCredentials)
 	}
 	if !u.Enabled {
 		return User{}, ErrInvalidCredentials
@@ -462,15 +525,23 @@ func (s *Service) Login(ctx context.Context, email, pw, ip string) (User, error)
 type lockState struct {
 	lockedUntil   int64
 	lastGoodIP    string // the address of the last good sign-in
-	trustedFailed int    // failures in a row from that address
+	trustedFailed int    // failures in a row from a spared source
+	knownDevice   bool   // the attempt comes from a browser SealDevice vouched for
 }
 
-// spares reports whether a lock does not apply to ip: the address of the
-// last good sign-in is spared, so failures from elsewhere, however many,
-// cannot lock the owner out, until the failures in a row from that address
-// itself reach hardMaxFailures.
+// trusted reports whether the attempt comes from a source the lockout
+// spares: the address of the last good sign-in, or a browser that signed
+// in to the account before (a device token, from any address).
+func (l lockState) trusted(ip string) bool {
+	return l.knownDevice || ip != "" && ip == l.lastGoodIP
+}
+
+// spares reports whether a lock does not apply to an attempt from ip:
+// failures from elsewhere, however many, cannot lock the owner out of a
+// trusted source, until the failures in a row from trusted sources
+// themselves reach hardMaxFailures.
 func (l lockState) spares(ip string) bool {
-	return ip != "" && ip == l.lastGoodIP && l.trustedFailed < hardMaxFailures
+	return l.trusted(ip) && l.trustedFailed < hardMaxFailures
 }
 
 // reserveAttempt claims one attempt of an account before its password or
@@ -479,11 +550,12 @@ func (l lockState) spares(ip string) bool {
 // before the next lock. Without it, requests sent at the same time would
 // all read the lock before any of their failures was counted. release
 // must be called once the attempt's failure is counted, or it succeeded.
-func (s *Service) reserveAttempt(ctx context.Context, id int64, ip string, now int64) (release func(), err error) {
+// known says the attempt comes from a known device (see SealDevice).
+func (s *Service) reserveAttempt(ctx context.Context, id int64, ip string, known bool, now int64) (release func(), err error) {
 	s.attemptMu.Lock()
 	defer s.attemptMu.Unlock()
 	var failed int
-	var lk lockState
+	lk := lockState{knownDevice: known}
 	if err := s.DB.R.QueryRowContext(ctx, "SELECT failed_count, locked_until, last_good_ip, trusted_failed FROM users WHERE id = ?", id).
 		Scan(&failed, &lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -492,11 +564,11 @@ func (s *Service) reserveAttempt(ctx context.Context, id int64, ip string, now i
 		return nil, err
 	}
 	p := s.attempts[id]
-	trusted := ip != "" && ip == lk.lastGoodIP
-	// The last good address is spared as far as its own failures, those
-	// being checked included, stay under the hard cap; past it, and from
-	// any other address, the lock applies and the attempts being checked
-	// count as failures already.
+	trusted := lk.trusted(ip)
+	// A trusted source (the last good address or a known device) is spared
+	// as far as the trusted failures, those being checked included, stay
+	// under the hard cap; past it, and from any other source, the lock
+	// applies and the attempts being checked count as failures already.
 	spared := trusted && lk.trustedFailed+p.trusted < hardMaxFailures
 	if !spared && (lk.lockedUntil > now || p.all >= maxFailures-failed%maxFailures) {
 		return nil, ErrLocked
@@ -526,15 +598,15 @@ func (s *Service) reserveAttempt(ctx context.Context, id int64, ip string, now i
 }
 
 // countFailure counts a failed sign-in of an account, password or code
-// alike, and returns ErrLocked when it locks the account for ip, otherwise
-// wrong.
-func (s *Service) countFailure(ctx context.Context, id int64, ip string, now int64, wrong error) error {
+// alike, and returns ErrLocked when it locks the account for ip (and a
+// known device, when known), otherwise wrong.
+func (s *Service) countFailure(ctx context.Context, id int64, ip string, known bool, now int64, wrong error) error {
 	var failed int
-	var lk lockState
+	lk := lockState{knownDevice: known}
 	// Counted in one statement, so attempts in parallel all count; a
-	// failure from the last good address also counts towards its own cap.
-	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1, trusted_failed = trusted_failed + (? != '' AND last_good_ip = ?) WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed",
-		ip, ip, id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
+	// failure from a trusted source also counts towards their own cap.
+	if err := s.DB.W.QueryRowContext(ctx, "UPDATE users SET failed_count = failed_count + 1, trusted_failed = trusted_failed + (? OR (? != '' AND last_good_ip = ?)) WHERE id = ? RETURNING failed_count, last_good_ip, trusted_failed",
+		boolInt(known), ip, ip, id).Scan(&failed, &lk.lastGoodIP, &lk.trustedFailed); err != nil {
 		return err
 	}
 	if failed%maxFailures == 0 {
@@ -547,7 +619,7 @@ func (s *Service) countFailure(ctx context.Context, id int64, ip string, now int
 			return ErrLocked
 		}
 	}
-	if lk.trustedFailed >= hardMaxFailures && ip == lk.lastGoodIP {
+	if lk.trustedFailed >= hardMaxFailures && lk.trusted(ip) {
 		return ErrLocked
 	}
 	return wrong

@@ -589,22 +589,28 @@ func TestAttemptsInFlightCount(t *testing.T) {
 	}
 	var releases []func()
 	for i := range maxFailures {
-		release, err := s.reserveAttempt(ctx, u.ID, "203.0.113.9", s.now())
+		release, err := s.reserveAttempt(ctx, u.ID, "203.0.113.9", false, s.now())
 		if err != nil {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
 		releases = append(releases, release)
 	}
-	if _, err := s.reserveAttempt(ctx, u.ID, "203.0.113.10", s.now()); !errors.Is(err, ErrLocked) {
+	if _, err := s.reserveAttempt(ctx, u.ID, "203.0.113.10", false, s.now()); !errors.Is(err, ErrLocked) {
 		t.Fatalf("attempt beyond the lock while %d are checked: %v", maxFailures, err)
 	}
 	if _, err := s.Login(ctx, "op@example.nl", goodPW, "203.0.113.10"); !errors.Is(err, ErrLocked) {
 		t.Fatalf("sign-in beyond the lock while %d are checked: %v", maxFailures, err)
 	}
 	// The owner's address is still spared.
-	release, err := s.reserveAttempt(ctx, u.ID, "10.0.0.1", s.now())
+	release, err := s.reserveAttempt(ctx, u.ID, "10.0.0.1", false, s.now())
 	if err != nil {
 		t.Fatalf("last good address: %v", err)
+	}
+	release()
+	// So is a browser that signed in before, from a new address.
+	release, err = s.reserveAttempt(ctx, u.ID, "198.51.100.7", true, s.now())
+	if err != nil {
+		t.Fatalf("known device: %v", err)
 	}
 	release()
 	for _, release := range releases {
@@ -638,5 +644,102 @@ func TestAttemptsInFlightCount(t *testing.T) {
 	c.add(time.Second)
 	if _, err := s.Login(ctx, "op@example.nl", goodPW, "192.0.2.9"); err != nil {
 		t.Fatalf("address after the attempts were released: %v", err)
+	}
+}
+
+// A browser that signed in before keeps its way in through a lockout
+// caused from elsewhere, from any address, so failures from other
+// addresses cannot keep the owner out when their own address changed.
+func TestLockoutSparesKnownDevice(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "dev@example.nl", authz.Admin)
+	other := mkLocal(t, s, "other@example.nl", authz.Viewer)
+	if _, err := s.Login(ctx, "dev@example.nl", goodPW, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := s.SealDevice(ctx, u.ID)
+	if err != nil || dev == "" {
+		t.Fatalf("device token: %q %v", dev, err)
+	}
+	otherDev, _ := s.SealDevice(ctx, other.ID)
+	round := 0
+	lock := func() {
+		t.Helper()
+		round++
+		for i := 0; i < maxFailures; i++ {
+			_, _ = s.Login(ctx, "dev@example.nl", "wrong", fmt.Sprintf("203.0.113.%d", round))
+		}
+		// Never an address that signed in, which the lock spares.
+		if _, err := s.Login(ctx, "dev@example.nl", goodPW, fmt.Sprintf("198.18.0.%d", round)); !errors.Is(err, ErrLocked) {
+			t.Fatalf("a new address without the device token: %v", err)
+		}
+	}
+	lock()
+	for name, tok := range map[string]string{"another account's token": otherDev, "a forged token": "AAAA" + dev[4:], "garbage": "%%%"} {
+		if _, err := s.LoginDevice(ctx, "dev@example.nl", goodPW, "198.51.100.7", tok); !errors.Is(err, ErrLocked) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := s.LoginDevice(ctx, "dev@example.nl", goodPW, "198.51.100.7", dev); err != nil {
+		t.Fatalf("the owner's browser from a new address: %v", err)
+	}
+
+	// A new password ends the device tokens issued under the old one.
+	if err := s.SetPassword(ctx, u.ID, goodPW); err != nil {
+		t.Fatal(err)
+	}
+	lock()
+	if _, err := s.LoginDevice(ctx, "dev@example.nl", goodPW, "192.0.2.50", dev); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a token of the old password: %v", err)
+	}
+	fresh, _ := s.SealDevice(ctx, u.ID)
+	if _, err := s.LoginDevice(ctx, "dev@example.nl", goodPW, "192.0.2.50", fresh); err != nil {
+		t.Fatalf("a token of the new password: %v", err)
+	}
+
+	// An expired token is not spared.
+	lock()
+	c.add(DeviceTTL + time.Hour)
+	for i := 0; i < maxFailures; i++ {
+		_, _ = s.Login(ctx, "dev@example.nl", "wrong", "203.0.113.10")
+	}
+	if _, err := s.LoginDevice(ctx, "dev@example.nl", goodPW, "192.0.2.51", fresh); !errors.Is(err, ErrLocked) {
+		t.Fatalf("an expired token: %v", err)
+	}
+}
+
+// Failures from a known browser count towards the hard cap, so a stolen
+// device token buys no more guesses than the last good address.
+func TestLockoutHardCapKnownDevice(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "dcap@example.nl", authz.Operator)
+	if _, err := s.Login(ctx, "dcap@example.nl", goodPW, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := s.SealDevice(ctx, u.ID)
+	for i := 1; i < hardMaxFailures; i++ {
+		// Each from a fresh address, under the per-address limit.
+		if _, err := s.LoginDevice(ctx, "dcap@example.nl", "wrong", fmt.Sprintf("192.0.2.%d", i), dev); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("failure %d with the device token: %v", i, err)
+		}
+		c.add(10 * time.Second)
+	}
+	if _, err := s.LoginDevice(ctx, "dcap@example.nl", "wrong", "192.0.2.200", dev); !errors.Is(err, ErrLocked) {
+		t.Fatalf("failure %d with the device token: %v, want the lock", hardMaxFailures, err)
+	}
+	if _, err := s.LoginDevice(ctx, "dcap@example.nl", goodPW, "192.0.2.201", dev); !errors.Is(err, ErrLocked) {
+		t.Fatalf("good password with the device token while hard-locked: %v", err)
+	}
+}
+
+// Single sign-on accounts get no device token.
+func TestSealDeviceLocalOnly(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	g, _ := s.CreateUser(ctx, "g@example.nl", "", authz.Viewer, MethodGoogle)
+	if tok, err := s.SealDevice(ctx, g.ID); err != nil || tok != "" {
+		t.Fatalf("SSO account: %q %v", tok, err)
 	}
 }
