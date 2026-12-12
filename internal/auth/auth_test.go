@@ -576,6 +576,77 @@ func TestLockoutSparesOwnerAddress(t *testing.T) {
 	}
 }
 
+// Attempts whose password or code is still being checked count towards
+// the lock and the per-address limit, so a burst of requests that all read
+// the lock before any failure is counted gets no more guesses than
+// requests sent one after the other.
+func TestAttemptsInFlightCount(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "op@example.nl", authz.Operator)
+	if _, err := s.Login(ctx, "op@example.nl", goodPW, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	var releases []func()
+	for i := range maxFailures {
+		release, err := s.reserveAttempt(ctx, u.ID, "203.0.113.9", false, s.now())
+		if err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+		releases = append(releases, release)
+	}
+	if _, err := s.reserveAttempt(ctx, u.ID, "203.0.113.10", false, s.now()); !errors.Is(err, ErrLocked) {
+		t.Fatalf("attempt beyond the lock while %d are checked: %v", maxFailures, err)
+	}
+	if _, err := s.Login(ctx, "op@example.nl", goodPW, "203.0.113.10"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("sign-in beyond the lock while %d are checked: %v", maxFailures, err)
+	}
+	// The owner's address is still spared.
+	release, err := s.reserveAttempt(ctx, u.ID, "10.0.0.1", false, s.now())
+	if err != nil {
+		t.Fatalf("last good address: %v", err)
+	}
+	release()
+	// So is a browser that signed in before, from a new address.
+	release, err = s.reserveAttempt(ctx, u.ID, "198.51.100.7", true, s.now())
+	if err != nil {
+		t.Fatalf("known device: %v", err)
+	}
+	release()
+	for _, release := range releases {
+		release()
+	}
+	if len(s.attempts) != 0 {
+		t.Fatalf("attempts left after release: %v", s.attempts)
+	}
+	if _, err := s.Login(ctx, "op@example.nl", goodPW, "203.0.113.10"); err != nil {
+		t.Fatalf("after the attempts were released: %v", err)
+	}
+
+	// The same for the per-address limit.
+	var ipReleases []func()
+	for i := range ipMaxFailures {
+		release, ok := s.reserveIP("192.0.2.9", s.now())
+		if !ok {
+			t.Fatalf("address attempt %d refused", i+1)
+		}
+		ipReleases = append(ipReleases, release)
+	}
+	if _, err := s.Login(ctx, "op@example.nl", goodPW, "192.0.2.9"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("address beyond its limit while %d are checked: %v", ipMaxFailures, err)
+	}
+	for _, release := range ipReleases {
+		release()
+	}
+	if len(s.ipPending) != 0 {
+		t.Fatalf("address attempts left after release: %v", s.ipPending)
+	}
+	c.add(time.Second)
+	if _, err := s.Login(ctx, "op@example.nl", goodPW, "192.0.2.9"); err != nil {
+		t.Fatalf("address after the attempts were released: %v", err)
+	}
+}
+
 // A browser that signed in before keeps its way in through a lockout
 // caused from elsewhere, from any address, so failures from other
 // addresses cannot keep the owner out when their own address changed.

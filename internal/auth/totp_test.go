@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,6 +291,45 @@ func TestReencryptTOTP(t *testing.T) {
 	_ = s.DB.R.QueryRow("SELECT totp_sealed FROM users WHERE id = ?", b.ID).Scan(&sealed)
 	if gb, _ := s.UserByID(ctx, b.ID); gb.HasTOTP() || sealed.Valid {
 		t.Fatal("unreadable secret kept")
+	}
+}
+
+// Codes sent at the same time cannot get past the lock: an attempt is
+// claimed before its code is checked, so a burst checks at most
+// maxFailures codes, however many requests read the lock before the first
+// failure was counted.
+func TestCodeLockoutParallel(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "a@example.nl", authz.Admin)
+	enableTOTP(t, s, u)
+	const n = 40
+	var wg sync.WaitGroup
+	var checked atomic.Int32
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, err := s.LoginCode(ctx, u.ID, "000000", fmt.Sprintf("198.51.100.%d", i+1))
+			switch {
+			case errors.Is(err, ErrInvalidCode):
+				checked.Add(1)
+			case errors.Is(err, ErrLocked):
+			default:
+				t.Errorf("attempt %d: %v", i, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	var failed int
+	if err := s.DB.R.QueryRowContext(ctx, "SELECT failed_count FROM users WHERE id = ?", u.ID).Scan(&failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed > maxFailures || checked.Load() > maxFailures-1 {
+		t.Fatalf("%d codes counted (%d answered as wrong) in a burst of %d, want at most %d", failed, checked.Load(), n, maxFailures)
 	}
 }
 

@@ -274,15 +274,16 @@ func (s *Service) LoginCodeDevice(ctx context.Context, id int64, code, ip, devic
 // password to be the one with that stamp.
 func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code, ip, device string) (u User, recovery bool, err error) {
 	now := s.now()
-	if s.ipBlocked(ip, now) {
+	releaseIP, ok := s.reserveIP(ip, now)
+	if !ok {
 		return User{}, false, ErrLocked
 	}
+	defer releaseIP()
 	var lastStep int64
 	var sealed []byte
-	var lk lockState
 	var hash string
-	u, hash, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
-		&lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed, &sealed, &lastStep)
+	u, hash, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", totp_sealed, totp_last_step FROM users WHERE id = ?", id),
+		&sealed, &lastStep)
 	if errors.Is(err, ErrNotFound) || err == nil && (!u.Enabled || u.Method != MethodLocal || !u.HasTOTP() ||
 		pwStamp != nil && subtle.ConstantTimeCompare([]byte(*pwStamp), []byte(u.pwStamp)) != 1) {
 		// Changed since the password was checked: start again.
@@ -291,17 +292,22 @@ func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code
 	if err != nil {
 		return User{}, false, err
 	}
-	lk.knownDevice = s.knownDevice(device, u.ID, hash)
-	if lk.lockedUntil > now && !lk.spares(ip) {
-		return User{}, false, ErrLocked
+	known := s.knownDevice(device, u.ID, hash)
+	release, err := s.reserveAttempt(ctx, u.ID, ip, known, now)
+	if errors.Is(err, ErrNotFound) {
+		return User{}, false, ErrTokenInvalid
 	}
-	ok, recovery, err := s.checkCode(ctx, u.ID, sealed, lastStep, normalizeCode(code), now)
+	if err != nil {
+		return User{}, false, err
+	}
+	defer release()
+	ok, recovery, err = s.checkCode(ctx, u.ID, sealed, lastStep, normalizeCode(code), now)
 	if err != nil {
 		return User{}, false, err
 	}
 	if !ok {
 		s.ipFail(ip, now)
-		return User{}, false, s.countFailure(ctx, u.ID, ip, lk.knownDevice, now, ErrInvalidCode)
+		return User{}, false, s.countFailure(ctx, u.ID, ip, known, now, ErrInvalidCode)
 	}
 	if err := s.signedIn(ctx, u.ID, ip); err != nil {
 		return User{}, false, err
