@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 
@@ -194,26 +195,33 @@ func (s *Service) RefreshCRLs(ctx context.Context, t Target, r probe.Result, onN
 func (s *Service) serverCRLFetch(allowLocal, publicOnly bool) func(context.Context, string) ([]byte, error) {
 	client := s.CRLClient
 	if client == nil {
-		var allow func(net.IP) error
-		switch {
-		case publicOnly:
-			allow = func(ip net.IP) error {
-				if !probe.IsPublicIP(ip) {
-					return errors.New("the certificate's chain is not trusted, and its CRL is fetched only from a public address")
-				}
-				return nil
-			}
-		case !allowLocal:
-			allow = func(ip net.IP) error {
-				if probe.IsLocalIP(ip) {
-					return errors.New("loopback and link-local addresses are not fetched")
-				}
-				return nil
-			}
-		}
-		client = crl.NewClient(allow)
+		client = serverCRLClient(allowLocal, publicOnly)
 	}
 	return func(ctx context.Context, url string) ([]byte, error) { return crl.Fetch(ctx, client, url) }
+}
+
+// serverCRLClient builds the server's CRL client. With publicOnly it
+// connects to the CRL host directly, never through HTTPS_PROXY: through a
+// proxy the public-address rule would judge the proxy's address, and the
+// endpoint's operator could have the proxy fetch an internal URL.
+func serverCRLClient(allowLocal, publicOnly bool) *http.Client {
+	switch {
+	case publicOnly:
+		return crl.NewDirectClient(func(ip net.IP) error {
+			if !probe.IsPublicIP(ip) {
+				return errors.New("the certificate's chain is not trusted, and its CRL is fetched only from a public address")
+			}
+			return nil
+		})
+	case !allowLocal:
+		return crl.NewClient(func(ip net.IP) error {
+			if probe.IsLocalIP(ip) {
+				return errors.New("loopback and link-local addresses are not fetched")
+			}
+			return nil
+		})
+	}
+	return crl.NewClient(nil)
 }
 
 func (s *Service) refreshCRL(ctx context.Context, ref crlRef, fetch func(context.Context, string) ([]byte, error), nodeID int64) error {
@@ -234,7 +242,7 @@ func (s *Service) refreshCRL(ctx context.Context, ref crlRef, fetch func(context
 	}
 	var rl *x509.RevocationList
 	if err == nil {
-		rl, err = crl.Check(data, ref.issuer, ref.url)
+		rl, err = crl.Check(data, ref.issuer, ref.url, s.now())
 	}
 	if err == nil && old.FetchedAt > 0 && old.IssuerKey == key && rl.ThisUpdate.Unix() < old.ThisUpdate {
 		err = fmt.Errorf("issued %s, older than the copy held", rl.ThisUpdate.UTC().Format(time.DateOnly))

@@ -89,14 +89,15 @@ func TestReorderedChunksAndHeaderRefused(t *testing.T) {
 	}
 }
 
-// One-time links from before the backup do not come back to life, and the
-// sealed settings (Google client secret, CT API key) are re-sealed for the
-// instance that restores.
+// One-time links and calendar feeds from before the backup do not come back
+// to life, and the sealed settings (Google client secret, CT API key) are
+// re-sealed for the instance that restores.
 func TestRestoreDropsLinksAndReSealsSettings(t *testing.T) {
 	ctx := context.Background()
 	ka, kb := key(t, 'a'), key(t, 'b')
 	src := source(t, ka, "admin")
 	exec(t, src, "INSERT INTO tokens(hash, kind, user_id, expires_at, created_at) VALUES('t', 'invite', 1, 99999999999, 1)")
+	exec(t, src, "INSERT INTO calendars(user_id, hash, tag, created_at) VALUES(1, 'c', '', 1)")
 	st := config.NewStore(src, ka)
 	if err := st.SaveSignIn(ctx, config.SignIn{GoogleClientID: "cid", GoogleClientSecret: "gsecret"}, false, false); err != nil {
 		t.Fatal(err)
@@ -121,6 +122,10 @@ func TestRestoreDropsLinksAndReSealsSettings(t *testing.T) {
 	_ = dst.R.QueryRow("SELECT COUNT(*) FROM tokens").Scan(&n)
 	if n != 0 {
 		t.Errorf("%d one-time links survived the restore", n)
+	}
+	_ = dst.R.QueryRow("SELECT COUNT(*) FROM calendars").Scan(&n)
+	if n != 0 {
+		t.Errorf("%d calendar feeds survived the restore", n)
 	}
 	got, err := config.NewStore(dst, kb).Get(ctx)
 	if err != nil || got.SignIn.GoogleClientSecret != "gsecret" || got.CT.APIKey != "ctkey" || got.SignIn.SecretUnreadable || got.CT.KeyUnreadable {

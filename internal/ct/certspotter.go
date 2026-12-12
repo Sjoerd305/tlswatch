@@ -65,7 +65,7 @@ func (c *CertSpotter) Issuances(ctx context.Context, domain string, subdomains b
 			return out, cursor, err
 		}
 		for _, e := range entries {
-			out = append(out, c.issuance(e))
+			out = append(out, c.issuance(e, domain, subdomains))
 			cursor = e.ID
 		}
 		if len(entries) < 100 {
@@ -90,13 +90,13 @@ func parseEntryCert(data string) *x509.Certificate {
 	return cert
 }
 
-func (c *CertSpotter) issuance(e certSpotterEntry) Issuance {
+func (c *CertSpotter) issuance(e certSpotterEntry, domain string, subdomains bool) Issuance {
 	// Cert Spotter has no page per entry, so the link opens the certificate
 	// on crt.sh by its SHA-256 (which finds a precertificate as well), or the
 	// domain's listing there when no certificate came with the entry.
 	// The issuer comes as a distinguished name; matching is on its CN.
 	cn, org := dnParts(e.Issuer.Name)
-	i := Issuance{ID: e.ID, Names: capNames(e.DNSNames), NotBefore: e.NotBefore.UTC(), NotAfter: e.NotAfter.UTC(), IssuerCN: cn, IssuerOrg: org}
+	i := Issuance{ID: e.ID, Names: capNames(e.DNSNames, domain, subdomains), NotBefore: e.NotBefore.UTC(), NotAfter: e.NotAfter.UTC(), IssuerCN: cn, IssuerOrg: org}
 	if len(e.DNSNames) > 0 {
 		i.LogURL = "https://crt.sh/?q=" + url.QueryEscape(e.DNSNames[0])
 	}
@@ -111,6 +111,7 @@ func (c *CertSpotter) issuance(e certSpotterEntry) Issuance {
 		if len(parsed.Names) == 0 {
 			parsed.Names = i.Names
 		}
+		parsed.Names = capNames(parsed.Names, domain, subdomains)
 		return parsed
 	}
 	if i.Serial == "" {

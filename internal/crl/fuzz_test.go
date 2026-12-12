@@ -41,6 +41,6 @@ func FuzzCheck(f *testing.F) {
 	f.Add(c.crl(f, idp(f, "http://crl.example/a.crl")))
 	f.Add([]byte("-----BEGIN X509 CRL-----\nMAA=\n-----END X509 CRL-----\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = Check(data, issuer, "http://crl.example/a.crl")
+		_, _ = Check(data, issuer, "http://crl.example/a.crl", time.Now())
 	})
 }
