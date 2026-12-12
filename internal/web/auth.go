@@ -82,7 +82,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.PostFormValue("email"))
 	d := s.newLoginData(r, r.PostFormValue("next"))
 	d.Email = email
-	u, err := s.Auth.Login(r.Context(), email, r.PostFormValue("password"), info(r).ip)
+	u, err := s.Auth.LoginDevice(r.Context(), email, r.PostFormValue("password"), info(r).ip, deviceToken(r))
 	if errors.Is(err, auth.ErrSecondFactor) {
 		https := info(r).https
 		setCookie(w, https, cookieName(mfaCookie, https), s.Auth.SealMFA(u, d.Next), "/", 300)
@@ -142,7 +142,7 @@ func (s *Server) loginCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	u, recovery, err := s.Auth.LoginMFA(r.Context(), st, r.PostFormValue("code"), info(r).ip)
+	u, recovery, err := s.Auth.LoginMFA(r.Context(), st, r.PostFormValue("code"), info(r).ip, deviceToken(r))
 	if err != nil {
 		var d codeData
 		switch {
@@ -181,6 +181,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u auth.Use
 		return
 	}
 	s.setSessionCookie(w, r, raw)
+	s.rememberDevice(w, r, u)
 	if u.Theme != "" {
 		setCookie(w, info(r).https, themeCookie, u.Theme, "/", 365*86400)
 	}

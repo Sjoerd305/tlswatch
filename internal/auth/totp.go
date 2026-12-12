@@ -249,10 +249,11 @@ func normalizeCode(code string) string {
 }
 
 // LoginMFA completes a sign-in that Login answered with ErrSecondFactor,
-// from the state SealMFA sealed then. Like LoginCode, but the state ends
-// when the password changed since it was sealed.
-func (s *Service) LoginMFA(ctx context.Context, st MFAState, code, ip string) (u User, recovery bool, err error) {
-	return s.loginCode(ctx, st.UserID, &st.Stamp, code, ip)
+// from the state SealMFA sealed then, in a browser that presents device
+// (see LoginCodeDevice). Like LoginCode, but the state ends when the
+// password changed since it was sealed.
+func (s *Service) LoginMFA(ctx context.Context, st MFAState, code, ip, device string) (u User, recovery bool, err error) {
+	return s.loginCode(ctx, st.UserID, &st.Stamp, code, ip, device)
 }
 
 // LoginCode checks a code of the user with the given ID: code is the
@@ -260,12 +261,18 @@ func (s *Service) LoginMFA(ctx context.Context, st MFAState, code, ip string) (u
 // the lockout like a wrong password. recovery reports that a recovery code
 // was used, and was spent.
 func (s *Service) LoginCode(ctx context.Context, id int64, code, ip string) (u User, recovery bool, err error) {
-	return s.loginCode(ctx, id, nil, code, ip)
+	return s.loginCode(ctx, id, nil, code, ip, "")
 }
 
-// loginCode is LoginCode; with pwStamp set, it also requires the password
-// to be the one with that stamp.
-func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code, ip string) (u User, recovery bool, err error) {
+// LoginCodeDevice is LoginCode from a browser that presents device, the
+// token SealDevice gave it after an earlier sign-in, or "".
+func (s *Service) LoginCodeDevice(ctx context.Context, id int64, code, ip, device string) (u User, recovery bool, err error) {
+	return s.loginCode(ctx, id, nil, code, ip, device)
+}
+
+// loginCode is LoginCodeDevice; with pwStamp set, it also requires the
+// password to be the one with that stamp.
+func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code, ip, device string) (u User, recovery bool, err error) {
 	now := s.now()
 	if s.ipBlocked(ip, now) {
 		return User{}, false, ErrLocked
@@ -273,7 +280,8 @@ func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code
 	var lastStep int64
 	var sealed []byte
 	var lk lockState
-	u, _, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
+	var hash string
+	u, hash, err = scanUser(s.DB.R.QueryRowContext(ctx, "SELECT "+userCols+", locked_until, last_good_ip, trusted_failed, totp_sealed, totp_last_step FROM users WHERE id = ?", id),
 		&lk.lockedUntil, &lk.lastGoodIP, &lk.trustedFailed, &sealed, &lastStep)
 	if errors.Is(err, ErrNotFound) || err == nil && (!u.Enabled || u.Method != MethodLocal || !u.HasTOTP() ||
 		pwStamp != nil && subtle.ConstantTimeCompare([]byte(*pwStamp), []byte(u.pwStamp)) != 1) {
@@ -283,6 +291,7 @@ func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code
 	if err != nil {
 		return User{}, false, err
 	}
+	lk.knownDevice = s.knownDevice(device, u.ID, hash)
 	if lk.lockedUntil > now && !lk.spares(ip) {
 		return User{}, false, ErrLocked
 	}
@@ -292,7 +301,7 @@ func (s *Service) loginCode(ctx context.Context, id int64, pwStamp *string, code
 	}
 	if !ok {
 		s.ipFail(ip, now)
-		return User{}, false, s.countFailure(ctx, u.ID, ip, now, ErrInvalidCode)
+		return User{}, false, s.countFailure(ctx, u.ID, ip, lk.knownDevice, now, ErrInvalidCode)
 	}
 	if err := s.signedIn(ctx, u.ID, ip); err != nil {
 		return User{}, false, err
