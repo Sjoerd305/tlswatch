@@ -130,6 +130,58 @@ echo "Enrolled with $4"`)
 		}
 	}
 
+	// Stopped even when systemd does not report it active (waiting to be
+	// restarted), and root owns the data directory before writing into it.
+	if c := string(calls); !strings.Contains(c, "systemctl stop tlswatch-node.service") {
+		t.Errorf("the service was not stopped:\n%s", c)
+	} else if i, j := strings.Index(c, "chown -hR 0:0 "+root+"/var/lib/tlswatch-node"), strings.Index(c, "chown -R tlswatch-node"); i < 0 || i > j {
+		t.Errorf("the data directory was not taken back before the install:\n%s", c)
+	}
+
+	// Installed again over a data directory in which the node's user left
+	// links: root writes through none of them.
+	elsewhere := t.TempDir()
+	victim := filepath.Join(elsewhere, "shadow")
+	if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, "tlswatch.prev"), []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(root, "/var/lib/tlswatch-node")
+	if err := os.RemoveAll(filepath.Join(data, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"bin": elsewhere, "credential.new": victim, "update.json": victim} {
+		if err := os.Symlink(target, filepath.Join(data, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, tokAgain, _ := e.core.CreateNode(context.Background(), "admin")
+	cmd = exec.Command("sh", "-s")
+	cmd.Stdin, cmd.Env = strings.NewReader(installer(tokAgain)), env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install script again: %v\n%s", err, out)
+	}
+	if fi, err := os.Lstat(filepath.Join(data, "bin")); err != nil || !fi.IsDir() {
+		t.Errorf("bin is not a directory: %v %v", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(elsewhere, "tlswatch")); err == nil {
+		t.Error("the binary was written through a link")
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "tlswatch.prev")); err != nil {
+		t.Error("a file was removed through a link")
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep\n" {
+		t.Errorf("a file was written through a link: %q", b)
+	}
+	if _, err := os.Lstat(filepath.Join(data, "credential.new")); err == nil {
+		t.Error("credential.new left behind")
+	}
+	if got := read("/var/lib/tlswatch-node/credential"); got != "cred-"+tokAgain+"\n" {
+		t.Errorf("credential after the second install: %q", got)
+	}
+
 	// A corrupt download is refused.
 	_, tok2, _ := e.core.CreateNode(context.Background(), "admin")
 	bad := strings.Replace(installer(tok2), `[ "$GOT" = "$WANT" ]`, `[ "$GOT" = "0$WANT" ]`, 1)
