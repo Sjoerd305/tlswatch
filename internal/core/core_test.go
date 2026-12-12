@@ -1444,3 +1444,39 @@ func TestChangeDiffNamesIntermediate(t *testing.T) {
 		t.Fatalf("change: %+v", f)
 	}
 }
+
+// Confirming a certificate change pins only the certificate the user
+// reviewed: when a later check replaced it on the open finding, the
+// confirmation is refused and the pin stays.
+func TestSelfSignedConfirmPinsReviewedCertificate(t *testing.T) {
+	e := newEnv(t)
+	tg := e.target(func(t *Target) { t.Trust = probe.TrustSelfSigned; t.ServerName = "" })
+	a, b, c := newCA(t, "pfSense").cert, newCA(t, "pfSense").cert, newCA(t, "pfSense").cert
+	serve := func(cert *x509.Certificate) {
+		e.apply(tg.ID, result(probe.Address{IP: "192.0.2.9", OK: true, Chain: []*x509.Certificate{cert}}))
+	}
+	serve(a)
+	serve(b)
+	f, ok := e.open(tg.ID)[check.CertificateChanged]
+	if !ok || f.Fingerprint != probe.Fingerprint(b) {
+		t.Fatalf("change to b: %+v", e.open(tg.ID))
+	}
+	// Another certificate is served while the finding is open.
+	serve(c)
+	if f2 := e.open(tg.ID)[check.CertificateChanged]; f2.ID != f.ID || f2.Fingerprint != probe.Fingerprint(c) {
+		t.Fatalf("finding after c: %+v", f2)
+	}
+	if _, err := e.svc.AcknowledgeReviewed(e.ctx, f.ID, "op", time.Time{}, "", probe.Fingerprint(b)); err == nil {
+		t.Fatal("confirming a certificate other than the one reviewed succeeded")
+	}
+	tg, _ = e.svc.Target(e.ctx, tg.ID)
+	if tg.PinnedFP != probe.Fingerprint(a) || len(e.open(tg.ID)) != 1 {
+		t.Fatalf("refused confirmation moved the pin to %q or resolved: %v", tg.PinnedFP, e.open(tg.ID))
+	}
+	if _, err := e.svc.AcknowledgeReviewed(e.ctx, f.ID, "op", time.Time{}, "", probe.Fingerprint(c)); err != nil {
+		t.Fatal(err)
+	}
+	if tg, _ = e.svc.Target(e.ctx, tg.ID); tg.PinnedFP != probe.Fingerprint(c) {
+		t.Fatalf("pin %q, want c", tg.PinnedFP)
+	}
+}

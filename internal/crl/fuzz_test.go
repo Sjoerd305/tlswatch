@@ -14,13 +14,13 @@ import (
 // The CRL comes from a URL in the leaf, fetched over plain HTTP, so every
 // byte of it is untrusted until its signature is checked.
 
-func FuzzIDPURIs(f *testing.F) {
+func FuzzParseIDP(f *testing.F) {
 	f.Add(idp(f, "http://crl.example/a.crl").Value)
 	f.Add(idp(f).Value)
 	f.Add([]byte{0x30, 0x00})
 	f.Add([]byte{0x30, 0x02, 0xa0, 0x00})
 	f.Fuzz(func(t *testing.T, der []byte) {
-		_, _ = idpURIs(der)
+		_, _ = parseIDP(der)
 	})
 }
 
@@ -41,6 +41,6 @@ func FuzzCheck(f *testing.F) {
 	f.Add(c.crl(f, idp(f, "http://crl.example/a.crl")))
 	f.Add([]byte("-----BEGIN X509 CRL-----\nMAA=\n-----END X509 CRL-----\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = Check(data, issuer, "http://crl.example/a.crl")
+		_, _ = Check(data, issuer, "http://crl.example/a.crl", time.Now())
 	})
 }

@@ -145,6 +145,27 @@ func TestCRLRevocation(t *testing.T) {
 	}
 }
 
+// An expired CRL, validly signed before the leaf was revoked, is not taken
+// as the current list, also on the first fetch when no copy is held.
+func TestCRLExpiredRefusedOnFirstFetch(t *testing.T) {
+	e := newEnv(t)
+	iss := crlCA(t)
+	// Issued 8 days ago with a next update 7 days after: expired a day ago.
+	cs := &crlServer{ca: iss, issued: e.clock.Now().Add(-8 * 24 * time.Hour)}
+	srv := httptest.NewServer(cs)
+	defer srv.Close()
+	e.svc.CRLClient = srv.Client()
+	u := srv.URL + "/old.crl"
+	tg := e.target(nil)
+	r := result(served("192.0.2.1", crlLeaf(t, iss, u), iss.cert))
+	cur, _ := e.svc.Target(e.ctx, tg.ID)
+	e.svc.RefreshCRLs(e.ctx, cur, r, nil)
+	c, err := e.svc.CRLByURL(e.ctx, u)
+	if err != nil || c.FetchedAt != 0 || c.FailStreak != 1 || !strings.Contains(c.Error, "expired") {
+		t.Fatalf("expired CRL cached: %+v %v", c, err)
+	}
+}
+
 func TestCRLUnknownIsSilent(t *testing.T) {
 	e := newEnv(t)
 	if _, err := e.svc.Channels.Save(e.ctx, notify.Channel{Name: "all", Kind: notify.KindWebhook, MinSeverity: "info", Enabled: true,
@@ -394,5 +415,19 @@ func TestCRLOfUntrustedChainKeepsOnlyItsLeaves(t *testing.T) {
 	c, _ = e.svc.CRLByURL(e.ctx, url)
 	if cs.fetches != 3 || c.Partial || rows(c.ID) != 501 {
 		t.Fatalf("unverified after verified: fetches=%d %+v rows=%d", cs.fetches, c, rows(c.ID))
+	}
+}
+
+// The CRL of a chain that did not verify is fetched directly, never
+// through HTTPS_PROXY, so the public-address rule judges the CRL host and
+// not the proxy. A trusted chain's CRL keeps the proxy.
+func TestServerCRLClientProxy(t *testing.T) {
+	if p := serverCRLClient(false, true).Transport.(*http.Transport).Proxy; p != nil {
+		t.Error("an untrusted chain's CRL is fetched through the proxy")
+	}
+	for _, local := range []bool{false, true} {
+		if p := serverCRLClient(local, false).Transport.(*http.Transport).Proxy; p == nil {
+			t.Errorf("allowLocal %v: a trusted chain's CRL ignores the proxy", local)
+		}
 	}
 }

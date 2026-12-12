@@ -58,7 +58,7 @@ func (c *CrtSh) Issuances(ctx context.Context, domain string, subdomains bool, c
 				continue
 			}
 			seen[e.ID] = true
-			out = append(out, c.issuance(e))
+			out = append(out, c.issuance(e, domain, subdomains))
 			if e.ID > max {
 				max = e.ID
 			}
@@ -71,7 +71,7 @@ func (c *CrtSh) Issuances(ctx context.Context, domain string, subdomains bool, c
 	return out, cursor, nil
 }
 
-func (c *CrtSh) issuance(e crtShEntry) Issuance {
+func (c *CrtSh) issuance(e crtShEntry, domain string, subdomains bool) Issuance {
 	i := Issuance{ID: strconv.FormatInt(e.ID, 10), Serial: SerialHex(e.SerialNumber), LogURL: "https://crt.sh/?id=" + strconv.FormatInt(e.ID, 10)}
 	i.IssuerCN, i.IssuerOrg = dnParts(e.IssuerName)
 	for _, n := range strings.Split(e.NameValue, "\n") {
@@ -83,7 +83,7 @@ func (c *CrtSh) issuance(e crtShEntry) Issuance {
 	if cn := strings.ToLower(strings.TrimSpace(e.CommonName)); cn != "" && strings.Contains(cn, ".") && !contains(i.Names, cn) {
 		i.Names = append(i.Names, cn)
 	}
-	i.Names = capNames(i.Names)
+	i.Names = capNames(i.Names, domain, subdomains)
 	i.NotBefore, _ = parseCrtShTime(e.NotBefore)
 	i.NotAfter, _ = parseCrtShTime(e.NotAfter)
 	return i

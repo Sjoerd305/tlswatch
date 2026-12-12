@@ -26,6 +26,7 @@ import (
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/sjoerd305/tlswatch/internal/check"
 	"github.com/sjoerd305/tlswatch/internal/core"
@@ -368,7 +369,7 @@ func printScanSummary(w io.Writer, rep scanReport, now time.Time) {
 		for _, f := range e.Findings {
 			kinds = append(kinds, f.Kind)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Status, endpointOf(e), dash(e.ServerName), dash(e.Grade), days, dash(e.Subject+e.Software), dash(strings.Join(kinds, ", ")))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Status, termSafe(endpointOf(e)), dash(termSafe(e.ServerName)), dash(e.Grade), days, dash(termSafe(e.Subject+e.Software)), dash(termSafe(strings.Join(kinds, ", "))))
 	}
 	_ = tw.Flush()
 	c := countStatus(all)
@@ -377,6 +378,19 @@ func printScanSummary(w io.Writer, rep scanReport, now time.Time) {
 		kinds += fmt.Sprintf(" and %d SSH %s", len(rep.SSHEndpoints), plural(len(rep.SSHEndpoints), "server", "servers"))
 	}
 	fmt.Fprintf(w, "\n%s: %d critical, %d warning, %d ok.\n", kinds, c.Critical, c.Warning, c.OK)
+}
+
+// termSafe replaces control characters (ESC, CR, BEL, the C1 controls and
+// the rest) with '?', so that a certificate subject or name an endpoint chose
+// cannot send escape sequences to the terminal the summary is printed on, and
+// a tab cannot shift the columns.
+func termSafe(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 func dash(s string) string {
@@ -472,11 +486,22 @@ func scanCSV(rep scanReport) ([]byte, error) {
 		for _, f := range e.Findings {
 			fs = append(fs, f.Severity+": "+f.Kind+": "+f.Details)
 		}
-		_ = w.Write([]string{host, port, e.Protocol, e.ServerName, e.Status, e.Grade, days, e.NotAfter, e.Subject, e.Issuer,
-			strings.Join(e.SANs, " "), tlsv, e.SHA256, strings.Join(fs, "; "), e.Software})
+		_ = w.Write([]string{host, port, e.Protocol, csvSafe(e.ServerName), e.Status, e.Grade, days, e.NotAfter, csvSafe(e.Subject), csvSafe(e.Issuer),
+			csvSafe(strings.Join(e.SANs, " ")), tlsv, e.SHA256, csvSafe(strings.Join(fs, "; ")), csvSafe(e.Software)})
 	}
 	w.Flush()
 	return buf.Bytes(), w.Error()
+}
+
+// csvSafe defuses spreadsheet formulas in text the scanned hosts control
+// (names, subject, issuer, findings, SSH software), as the web exports do:
+// a cell starting with = + - @, a tab or a carriage return gets a leading
+// apostrophe. days_left is left alone, since it is negative once expired.
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
 }
 
 var fontURL = regexp.MustCompile(`url\("\.\./fonts/([a-z0-9-]+\.woff2)"\)`)

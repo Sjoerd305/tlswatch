@@ -139,8 +139,23 @@ func (c *Client) Enrol(ctx context.Context, token string) (int64, error) {
 	if err := os.MkdirAll(c.Data, 0o700); err != nil {
 		return 0, err
 	}
+	// A fresh file, never one that is already there: run as root in a
+	// directory the node's user owned, a link left in its place would be
+	// followed.
 	tmp := CredentialFile(c.Data) + ".new"
-	if err := os.WriteFile(tmp, []byte(er.Credential+"\n"), 0o600); err != nil {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the credential file in the node's own data directory, created fresh
+	if err != nil {
+		return 0, err
+	}
+	_, err = f.WriteString(er.Credential + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
 		return 0, err
 	}
 	if err := os.Rename(tmp, CredentialFile(c.Data)); err != nil {
@@ -554,14 +569,7 @@ func (c *Client) startCRL(ctx context.Context, j Job) {
 			delete(c.cancels, j.ID)
 			c.mu.Unlock()
 		}()
-		local := j.CRL.AllowLocal && c.AllowLocal
-		client := crl.NewClient(func(ip net.IP) error {
-			if !local && probe.IsLocalIP(ip) {
-				return errors.New("loopback and link-local addresses are not fetched")
-			}
-			return c.allow(ip)
-		})
-		data, err := crl.Fetch(jctx, client, j.CRL.URL)
+		data, err := crl.Fetch(jctx, c.crlClient(j.CRL.AllowLocal && c.AllowLocal), j.CRL.URL)
 		if jctx.Err() != nil {
 			c.Log.Info("job cancelled", "job", j.ID)
 			return
@@ -574,6 +582,20 @@ func (c *Client) startCRL(ctx context.Context, j Job) {
 		c.Log.Info("crl fetched", "job", j.ID, "url", j.CRL.URL, "bytes", len(data))
 		c.deliver(j.ID, Result{CRL: data})
 	}()
+}
+
+// crlClient is the client of a crl job. It connects to the CRL host
+// directly, never through HTTPS_PROXY, as a probe does: through a proxy
+// the allowlist and the local-address rule would judge the proxy's
+// address, and the server could have the node fetch any URL the proxy
+// reaches.
+func (c *Client) crlClient(local bool) *http.Client {
+	return crl.NewDirectClient(func(ip net.IP) error {
+		if !local && probe.IsLocalIP(ip) {
+			return errors.New("loopback and link-local addresses are not fetched")
+		}
+		return c.allow(ip)
+	})
 }
 
 // deliver posts a job's result to the server.

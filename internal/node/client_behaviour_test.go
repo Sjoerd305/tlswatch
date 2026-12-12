@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjoerd305/tlswatch/internal/crl"
 	"github.com/sjoerd305/tlswatch/internal/probe"
 )
 
@@ -641,6 +643,21 @@ func TestReleaseOlder(t *testing.T) {
 	}{{"v0.1.5", "v0.1.6", true}, {"v0.1.6", "v0.1.6", false}, {"v0.2.0", "v0.1.6", false}, {"v0.1.10", "v0.1.9", false}, {"v1.0.0", "v0.9.9", false}, {"v0.9.9", "v1.0.0", true}} {
 		if got := releaseOlder(c.a, c.b); got != c.want {
 			t.Errorf("releaseOlder(%s, %s) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+// A crl job connects to the CRL host directly, never through HTTPS_PROXY,
+// so the allowlist judges the CRL host and not the proxy.
+func TestCRLClientSkipsProxy(t *testing.T) {
+	c := &Client{Allow: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	for _, local := range []bool{false, true} {
+		client := c.crlClient(local)
+		if client.Transport.(*http.Transport).Proxy != nil {
+			t.Fatalf("local %v: the CRL fetch goes through the proxy", local)
+		}
+		if _, err := crl.Fetch(context.Background(), client, "http://192.0.2.1/ca.crl"); err == nil || !strings.Contains(err.Error(), "allow") {
+			t.Errorf("local %v: an address outside the allowlist: %v", local, err)
 		}
 	}
 }
