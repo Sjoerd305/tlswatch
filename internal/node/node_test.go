@@ -417,6 +417,26 @@ func TestInstallScriptServedForValidToken(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown token: %s", resp.Status)
 	}
+	// The token as a bearer token, so the command keeps it out of the URL.
+	for name, c := range map[string]struct {
+		auth string
+		want int
+	}{"bearer": {"Bearer " + tok, http.StatusOK}, "none": {"", http.StatusNotFound},
+		"unknown": {"Bearer unknown", http.StatusNotFound}, "not bearer": {tok, http.StatusNotFound}} {
+		req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/agent/v1/install", nil)
+		if c.auth != "" {
+			req.Header.Set("Authorization", c.auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != c.want || (c.want == http.StatusOK && !strings.Contains(string(body), "TOKEN='"+tok+"'")) {
+			t.Fatalf("install script, %s: %s", name, resp.Status)
+		}
+	}
 	resp, _ = http.Get(e.srv.URL + "/agent/v1/uninstall")
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -476,6 +496,21 @@ func TestDownloadOwnBinary(t *testing.T) {
 	want, _ := fileSHA256(bin)
 	if string(body) != "binary" || resp.Header.Get(HeaderSHA256) != want {
 		t.Fatalf("download: %q %s", body, resp.Header.Get(HeaderSHA256))
+	}
+	// The install token as a bearer token, as the install commands send
+	// it, so it is in no URL; a wrong one is refused.
+	for bearer, want := range map[string]int{tok: http.StatusOK, "unknown": http.StatusUnauthorized} {
+		req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/agent/v1/download/"+OwnPlatform(), nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != want || (want == http.StatusOK && string(body) != "binary") {
+			t.Fatalf("download with bearer %s: %s", bearer, resp.Status)
+		}
 	}
 	// The signed checksums are served for the node to check itself.
 	resp, _ = http.Get(e.srv.URL + "/agent/v1/release/sums")
@@ -937,6 +972,42 @@ func TestScanOnNode(t *testing.T) {
 	}
 }
 
+// A probe result from a node is bounded as an SSH result is: an IP that is
+// not an address fails the job, texts are clipped and stripped of control
+// characters, and the name lists have a limit.
+func TestProbeResultDecodeBounds(t *testing.T) {
+	req := probe.Request{Host: "app.internal.example", Port: 443, Protocol: probe.TLS}
+	long := strings.Repeat("x", 1<<20)
+	var many []string
+	for range 1000 {
+		many = append(many, "TLS_RSA_WITH_RC4_128_SHA\x00"+long)
+	}
+	w := ProbeResult{DNSError: "dns\x1b[31m" + long, SkippedIPv6: append([]string{"2001:db8::1"}, many...), Addresses: []Address{{
+		IP: "10.0.3.5", ErrorKind: probe.ErrHandshake, Error: "bad\x00" + long, TLSVersion: long, Cipher: long, VerifyError: long,
+		Legacy: many, SuiteNames: many,
+	}}}
+	res, err := w.Decode(req, time.Now())
+	if err != nil || len(res.Addresses) != 1 {
+		t.Fatalf("%+v: %v", res, err)
+	}
+	if len(res.DNSError) > core.TextMax || strings.ContainsRune(res.DNSError, 0x1b) || len(res.SkippedIPv6) != 17 || res.SkippedIPv6[0] != "2001:db8::1" || len(res.SkippedIPv6[1]) > core.ShortMax {
+		t.Fatalf("result texts not bounded: dns %d, skipped %d", len(res.DNSError), len(res.SkippedIPv6))
+	}
+	a := res.Addresses[0]
+	if !strings.HasPrefix(a.Error, "badx") || len(a.Error) > core.TextMax || len(a.VerifyError) > core.TextMax || len(a.TLSVersion) > core.ShortMax || len(a.Cipher) > core.ShortMax {
+		t.Fatalf("address texts not bounded: %d %d %d %d", len(a.Error), len(a.VerifyError), len(a.TLSVersion), len(a.Cipher))
+	}
+	if len(a.Legacy) != probeNamesMax || len(a.SuiteNames) != probeNamesMax || len(a.SuiteNames[0]) > 64 || a.SuiteNames[0] != "TLS_RSA_WITH_RC4_128_SHA?"+strings.Repeat("x", 39) {
+		t.Fatalf("names not bounded: %d %d %q", len(a.Legacy), len(a.SuiteNames), a.SuiteNames[0])
+	}
+	for _, ip := range []string{"", "not an address", "10.0.3.5\n<script>"} {
+		w := ProbeResult{Addresses: []Address{{IP: ip, ErrorKind: probe.ErrConnect, Error: "refused"}}}
+		if _, err := w.Decode(req, time.Now()); err == nil {
+			t.Fatalf("IP %q accepted", ip)
+		}
+	}
+}
+
 // A scan hit decodes by its kind: an SSH hit needs an identification line
 // and no chain, a TLS hit a chain, and the protocol of a TLS hit follows
 // from its port.
@@ -1181,5 +1252,74 @@ func TestSSHOnNode(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// gatedTransport holds each request until gate is closed, after telling
+// started that it arrived.
+type gatedTransport struct {
+	started chan struct{}
+	gate    chan struct{}
+}
+
+func (g *gatedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case g.started <- struct{}{}:
+	default:
+	}
+	<-g.gate
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// The shared fetch of the release checksums does not end with the request
+// that started it: a client that goes away mid-fetch cannot make the
+// server answer every other caller with its cancellation for a minute.
+func TestReleaseSumsFetchOutlivesCaller(t *testing.T) {
+	e := setup(t)
+	e.release(t, true, map[string][]byte{e.ownAsset(): []byte("binary")})
+	g := &gatedTransport{started: make(chan struct{}, 1), gate: make(chan struct{})}
+	e.disp.HTTP = &http.Client{Transport: g, Timeout: 5 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-g.started
+		cancel()
+		close(g.gate)
+	}()
+	_, _ = e.disp.releaseSum(ctx, "")
+	sum, err := e.disp.releaseSum(context.Background(), e.ownAsset())
+	if err != nil {
+		t.Fatalf("checksums after a caller went away: %v", err)
+	}
+	if want := sha256.Sum256([]byte("binary")); sum != hex.EncodeToString(want[:]) {
+		t.Fatalf("checksum: %s", sum)
+	}
+}
+
+// Enrolment, which the install script runs as root in a directory the
+// node's user owned, never writes through a link left as credential.new.
+func TestEnrolDoesNotFollowALink(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	c := e.client(t, "v1.2.0")
+	victim := filepath.Join(t.TempDir(), "shadow")
+	if err := os.WriteFile(victim, []byte("root:x:0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, CredentialFile(c.Data)+".new"); err != nil {
+		t.Fatal(err)
+	}
+	_, tok, _ := e.core.CreateNode(ctx, "admin")
+	if _, err := c.Enrol(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "root:x:0\n" {
+		t.Errorf("the link target was written: %q", b)
+	}
+	fi, err := os.Lstat(CredentialFile(c.Data))
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("credential file: %v %v", fi, err)
+	}
+	if err := c.readCredential(); err != nil || c.cred == "" {
+		t.Errorf("credential not readable: %v", err)
 	}
 }

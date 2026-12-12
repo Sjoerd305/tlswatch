@@ -35,6 +35,8 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	parts := strings.Split(rest, "/")
 	switch {
+	case r.Method == http.MethodGet && rest == "install":
+		d.install(w, r, bearer(r))
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "install":
 		d.install(w, r, parts[1])
 	case r.Method == http.MethodGet && rest == "uninstall":
@@ -273,8 +275,23 @@ func (d *Dispatcher) enrol(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, EnrolResponse{NodeID: n.ID, Credential: cred, ServerVersion: d.Version})
 }
 
-// install serves the install script for an unspent install token.
+// bearer is the token of an Authorization: Bearer header, or "".
+func bearer(r *http.Request) string {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
+// install serves the install script for an unspent install token, sent
+// as a bearer token (the command the Add node screen shows) or in the
+// path (commands from before; a URL ends up in argv and proxy logs).
 func (d *Dispatcher) install(w http.ResponseWriter, r *http.Request, token string) {
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
 	ok, err := d.Core.ValidNodeToken(r.Context(), token)
 	base := d.Core.CurrentSettings(r.Context()).General.BaseURL
 	if err != nil || !ok || base == "" {
@@ -297,12 +314,16 @@ func (d *Dispatcher) uninstall(w http.ResponseWriter, r *http.Request) {
 }
 
 // mayDownload admits a binary download to a node's credential or to the
-// unspent install token the install command carries (?token=), and
+// unspent install token the install command carries, both as a bearer
+// token (the token also as ?token=, from commands from before), and
 // answers anything else as a failed attempt: the binary is public code,
 // but the route costs the server a file read or a fetch from GitHub.
 func (d *Dispatcher) mayDownload(w http.ResponseWriter, r *http.Request) bool {
-	if cred, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-		if _, err := d.Core.NodeByCredential(r.Context(), strings.TrimSpace(cred)); err == nil {
+	if tok := bearer(r); tok != "" {
+		if _, err := d.Core.NodeByCredential(r.Context(), tok); err == nil {
+			return true
+		}
+		if ok, err := d.Core.ValidNodeToken(r.Context(), tok); err == nil && ok {
 			return true
 		}
 	}
