@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjoerd305/tlswatch/internal/authz"
 	"github.com/sjoerd305/tlswatch/internal/backup"
 	"github.com/sjoerd305/tlswatch/internal/usererr"
 )
@@ -98,11 +99,20 @@ func (s *Server) restored(w http.ResponseWriter, r *http.Request) {
 // exists.
 var errSetupDone = usererr.New("tlswatch was set up in the meantime. Sign in to restore a backup under Settings › Backup")
 
+// errRestoreRevoked stops a restore from Settings › Backup when, by the
+// time the upload is in, the session has ended or its user is no longer
+// an enabled admin.
+var errRestoreRevoked = usererr.New("Your session ended or your role changed during the upload. The backup was not restored")
+
 // restoreError turns a restore error into the message for the form, or
 // answers the request itself.
 func (s *Server) restoreError(w http.ResponseWriter, r *http.Request, err error) (string, bool) {
 	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
 		return fmt.Sprintf("The file is too large (%d MB at most).", maxBackup>>20), true
+	}
+	if errors.Is(err, errRestoreRevoked) {
+		s.fail(w, r, http.StatusForbidden, "Your session ended or your role changed during the upload. The backup was not restored.")
+		return "", false
 	}
 	if errors.Is(err, errCSRF) {
 		s.fail(w, r, http.StatusForbidden, "The form has expired. Reload the page and try again.")
@@ -211,6 +221,30 @@ func (s *Server) restore(r *http.Request, file io.Reader, pass string, setup boo
 			}
 			if n > 0 {
 				return errSetupDone
+			}
+			return nil
+		}
+	} else {
+		// The role was checked when the upload started, which may be
+		// many minutes ago: the session must still exist and its user
+		// still be an enabled admin, or a revoked admin's slow upload
+		// would bring the account back.
+		sess := info(r).session
+		guard = func(ctx context.Context, c *sql.Conn) error {
+			if sess == nil {
+				return errRestoreRevoked
+			}
+			var role string
+			var enabled bool
+			err := c.QueryRowContext(ctx, "SELECT u.role, u.enabled FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ?", sess.Hash).Scan(&role, &enabled)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errRestoreRevoked
+			}
+			if err != nil {
+				return err
+			}
+			if !enabled || !authz.Allowed(authz.Role(role), authz.ManageSettings) {
+				return errRestoreRevoked
 			}
 			return nil
 		}

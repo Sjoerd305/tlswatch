@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,9 +184,9 @@ func TestCodeLockout(t *testing.T) {
 
 func TestMFAState(t *testing.T) {
 	s, c := newService(t)
-	v := s.SealMFA(7, "/targets")
+	v := s.SealMFA(User{ID: 7, pwStamp: passwordStamp("hash")}, "/targets")
 	st, err := s.OpenMFA(v)
-	if err != nil || st.UserID != 7 || st.Next != "/targets" {
+	if err != nil || st.UserID != 7 || st.Next != "/targets" || st.Stamp == "" {
 		t.Fatalf("open: %+v %v", st, err)
 	}
 	if _, err := s.OpenMFA(s.SealState(OIDCState{State: "x", Expires: s.Now().Add(time.Hour).Unix()})); err == nil {
@@ -192,6 +195,52 @@ func TestMFAState(t *testing.T) {
 	c.add(6 * time.Minute)
 	if _, err := s.OpenMFA(v); err == nil {
 		t.Fatal("expired state opened")
+	}
+}
+
+// A sign-in waiting for its code ends when the password is changed or
+// reset: the password it proved is no longer the account's.
+func TestMFAStateEndsWithPasswordChange(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "a@example.nl", authz.Admin)
+	key, _ := enableTOTP(t, s, u)
+	c.add(time.Minute)
+	pending := func() MFAState {
+		t.Helper()
+		lu, err := s.Login(ctx, "a@example.nl", goodPW, "10.0.0.1")
+		if !errors.Is(err, ErrSecondFactor) {
+			t.Fatalf("password: %v", err)
+		}
+		st, err := s.OpenMFA(s.SealMFA(lu, "/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	code := func() string { return totpCode(key, s.Now().Unix()/totpPeriod) }
+
+	st := pending()
+	if err := s.SetPassword(ctx, u.ID, "another-mule-staple-8"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.LoginMFA(ctx, st, code(), "10.0.0.1", ""); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("code after a password change: %v", err)
+	}
+	// Setting the same password again still gives a new hash.
+	if err := s.SetPassword(ctx, u.ID, goodPW); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.LoginMFA(ctx, st, code(), "10.0.0.1", ""); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("code after the password was set back: %v", err)
+	}
+	// A state without a password stamp does not open.
+	if _, err := s.OpenMFA(s.SealMFA(User{ID: u.ID}, "/")); err == nil {
+		t.Fatal("a state without a password opened")
+	}
+	// Unchanged, the state completes the sign-in.
+	if _, _, err := s.LoginMFA(ctx, pending(), code(), "10.0.0.1", ""); err != nil {
+		t.Fatalf("code: %v", err)
 	}
 }
 
@@ -242,5 +291,67 @@ func TestReencryptTOTP(t *testing.T) {
 	_ = s.DB.R.QueryRow("SELECT totp_sealed FROM users WHERE id = ?", b.ID).Scan(&sealed)
 	if gb, _ := s.UserByID(ctx, b.ID); gb.HasTOTP() || sealed.Valid {
 		t.Fatal("unreadable secret kept")
+	}
+}
+
+// Codes sent at the same time cannot get past the lock: an attempt is
+// claimed before its code is checked, so a burst checks at most
+// maxFailures codes, however many requests read the lock before the first
+// failure was counted.
+func TestCodeLockoutParallel(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "a@example.nl", authz.Admin)
+	enableTOTP(t, s, u)
+	const n = 40
+	var wg sync.WaitGroup
+	var checked atomic.Int32
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, err := s.LoginCode(ctx, u.ID, "000000", fmt.Sprintf("198.51.100.%d", i+1))
+			switch {
+			case errors.Is(err, ErrInvalidCode):
+				checked.Add(1)
+			case errors.Is(err, ErrLocked):
+			default:
+				t.Errorf("attempt %d: %v", i, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	var failed int
+	if err := s.DB.R.QueryRowContext(ctx, "SELECT failed_count FROM users WHERE id = ?", u.ID).Scan(&failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed > maxFailures || checked.Load() > maxFailures-1 {
+		t.Fatalf("%d codes counted (%d answered as wrong) in a burst of %d, want at most %d", failed, checked.Load(), n, maxFailures)
+	}
+}
+
+// The code step of a sign-in from a known browser is spared a lockout
+// caused from elsewhere, like the password step.
+func TestCodeLockoutSparesKnownDevice(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	u := mkLocal(t, s, "a@example.nl", authz.Admin)
+	key, _ := enableTOTP(t, s, u)
+	dev, _ := s.SealDevice(ctx, u.ID)
+	for i := 0; i < maxFailures; i++ {
+		_, _ = s.Login(ctx, "a@example.nl", "wrong", "203.0.113.9")
+	}
+	if _, err := s.LoginDevice(ctx, "a@example.nl", goodPW, "198.51.100.7", dev); !errors.Is(err, ErrSecondFactor) {
+		t.Fatalf("password from the known browser: %v", err)
+	}
+	code := totpCode(key, s.Now().Unix()/totpPeriod+1)
+	if _, _, err := s.LoginCode(ctx, u.ID, code, "198.51.100.7"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("code without the device token: %v", err)
+	}
+	if _, _, err := s.LoginCodeDevice(ctx, u.ID, code, "198.51.100.7", dev); err != nil {
+		t.Fatalf("code from the known browser: %v", err)
 	}
 }

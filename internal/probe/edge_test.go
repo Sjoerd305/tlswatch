@@ -374,9 +374,60 @@ func TestIsPublicIP(t *testing.T) {
 		"100.64.0.1": false, "100.127.255.254": false, "192.0.0.8": false, "198.18.0.1": false, "203.0.113.9": false,
 		"240.0.0.1": false, "255.255.255.255": false, "224.0.0.1": false, "ff02::1": false,
 		"64:ff9b:1::a00:1": false, "2001:db8::1": false, "100::1": false,
+		// NAT64 and 6to4 forms go by the IPv4 address inside.
+		"64:ff9b::808:808": true, "2002:808:808::1": true,
+		"64:ff9b::a00:1": false, "64:ff9b::c0a8:101": false, "64:ff9b::6440:1": false, "64:ff9b::a9fe:a9fe": false,
+		"2002:a00:1::1": false, "2002:ac10:505::1": false, "2002:7f00:1::1": false,
 	} {
 		if got := IsPublicIP(net.ParseIP(s)); got != want {
 			t.Errorf("%s: %v, want %v", s, got, want)
+		}
+	}
+}
+
+// A server's own words in a STARTTLS error are clipped and made printable:
+// the error is stored with the observation and shown in the UI, the CLI and
+// alerts, so a hostile server must not put escape sequences or a reply of
+// 100 lines of 4 KB each into it.
+func TestSTARTTLSReplyTextIsSanitised(t *testing.T) {
+	long := strings.Repeat("A", 4000)
+	hostile := "\x1b[31mevil\x07\xff" + long
+	many := func(code string) string {
+		var b strings.Builder
+		for range 99 {
+			b.WriteString(code + "-" + hostile + "\r\n")
+		}
+		return b.String() + code + " " + hostile + "\r\n"
+	}
+	cases := []struct {
+		name  string
+		proto Protocol
+		pre   func(net.Conn, *bufio.Reader) bool
+	}{
+		{"smtp greeting", SMTP, script(many("554"), false)},
+		{"smtp STARTTLS refused", SMTP, script("220 hi\r\n", false, step{"EHLO", "250-mx\r\n250 STARTTLS\r\n"}, step{"STARTTLS", many("454")})},
+		{"smtp unexpected reply", SMTP, script("abc "+hostile+"\r\n", false)},
+		{"ftp greeting", FTP, script(many("421"), false)},
+		{"ftp AUTH TLS refused", FTP, script("220 hi\r\n", false, step{"AUTH TLS", many("530")})},
+		{"imap greeting", IMAP, script("* BYE "+hostile+"\r\n", false)},
+		{"imap STARTTLS refused", IMAP, script("* OK ready\r\n", false, step{"a1 CAPABILITY", "* CAPABILITY IMAP4rev1 STARTTLS\r\na1 OK\r\n"}, step{"a2 STARTTLS", "a2 NO " + hostile + "\r\n"})},
+		{"pop3 greeting", POP3, script("-ERR "+hostile+"\r\n", false)},
+		{"pop3 STLS refused", POP3, script("+OK ready\r\n", false, step{"CAPA", "+OK\r\nSTLS\r\n.\r\n"}, step{"STLS", "-ERR " + hostile + "\r\n"})},
+	}
+	for _, c := range cases {
+		a := single(t, Probe(context.Background(), req(serve(t, nil, c.pre), c.proto)))
+		if a.OK || a.Error == "" {
+			t.Errorf("%s: %+v, want an error", c.name, a)
+			continue
+		}
+		if len(a.Error) > 400 {
+			t.Errorf("%s: error of %d bytes, want the server's text clipped", c.name, len(a.Error))
+		}
+		if a.Error != Printable(a.Error, len(a.Error)) {
+			t.Errorf("%s: error %q holds unprintable characters", c.name, a.Error)
+		}
+		if !strings.Contains(a.Error, "?[31mevil??") {
+			t.Errorf("%s: error %q does not show the server's text", c.name, a.Error)
 		}
 	}
 }

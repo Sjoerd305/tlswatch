@@ -3,7 +3,10 @@
 # which is valid for an hour and spent by this script. It changes nothing
 # outside /var/lib/tlswatch-node, /etc/tlswatch-node.env, /etc/systemd/system/tlswatch-node.service and
 # the system user tlswatch-node. To read it before running it:
-#   curl -fsSL @SERVER@/agent/v1/install/<token> | less
+#   printf 'Authorization: Bearer %s\n' <token> | curl -fsSL -H @- @SERVER@/agent/v1/install | less
+# The token is never on a command line, where any user of this machine
+# could read it in the process list: curl reads it from its standard input
+# and wget from a file only root can read.
 set -eu
 
 SERVER=@SERVER_Q@
@@ -23,14 +26,14 @@ untrusted() {
 step "Checking this machine"
 [ "$(id -u)" = 0 ] || die "this must run as root. Put sudo before sh, not before curl:
 
-    curl -fsSL $SERVER/agent/v1/install/$TOKEN | sudo sh
+    printf 'Authorization: Bearer %s\\n' $TOKEN | curl -fsSL -H @- $SERVER/agent/v1/install | sudo sh
 "
 if command -v curl >/dev/null 2>&1; then
 	FETCH=curl
-elif command -v wget >/dev/null 2>&1; then
+elif command -v wget >/dev/null 2>&1 && wget --help 2>&1 | grep -q -e --config; then
 	FETCH=wget
 else
-	die "curl or wget is needed"
+	die "curl or GNU wget is needed"
 fi
 command -v systemctl >/dev/null 2>&1 || die "systemd is needed; use the Docker or manual command from the Add node screen instead"
 case "$(uname -s)" in
@@ -56,14 +59,24 @@ echo "Linux $ARCH with $FETCH and systemd"
 step "Downloading tlswatch for $OS/$ARCH from $SERVER"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-URL="$SERVER/agent/v1/download/$OS/$ARCH?token=$TOKEN"
+URL="$SERVER/agent/v1/download/$OS/$ARCH"
 status=0
 if [ "$FETCH" = curl ]; then
-	curl -fsSL -D "$TMP/headers" -o "$TMP/tlswatch" "$URL" || status=$?
+	# curl drops the header when it follows a redirect to another host.
+	printf 'Authorization: Bearer %s\n' "$TOKEN" |
+		curl -fsSL -H @- -D "$TMP/headers" -o "$TMP/tlswatch" "$URL" || status=$?
 	[ "$status" != 60 ] || untrusted
 else
-	wget -q -S -O "$TMP/tlswatch" "$URL" 2>"$TMP/headers" || status=$?
+	# wget would send the header to the host of a redirect too, so the
+	# redirect to the release on GitHub is followed without it.
+	(umask 077 && printf 'header = Authorization: Bearer %s\n' "$TOKEN" >"$TMP/wgetrc")
+	wget -q -S --max-redirect=0 --config="$TMP/wgetrc" -O "$TMP/tlswatch" "$URL" 2>"$TMP/headers" || status=$?
 	[ "$status" != 5 ] || untrusted
+	LOCATION=$(tr -d '\r' <"$TMP/headers" | awk 'tolower($1) == "location:" { print $2 }' | head -n 1)
+	if [ "$status" = 8 ] && [ -n "$LOCATION" ]; then
+		status=0
+		wget -q -O "$TMP/tlswatch" "$LOCATION" || status=$?
+	fi
 fi
 [ "$status" = 0 ] || die "the download failed ($FETCH exit status $status). A platform other than the server's own is fetched from GitHub, which this machine must then reach."
 WANT=$(tr -d '\r' <"$TMP/headers" | awk 'tolower($1) == "x-tlswatch-sha256:" { print tolower($2) }' | head -n 1)

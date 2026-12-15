@@ -194,3 +194,64 @@ func TestCertSpotterUnparsableCertificate(t *testing.T) {
 		t.Fatalf("entry kept by its fields: %+v", got[0])
 	}
 }
+
+// fillerNames returns n names outside example.nl that sort before it.
+func fillerNames(n int) []string {
+	out := make([]string, n)
+	for k := range out {
+		out[k] = fmt.Sprintf("a%03d.filler.test", k)
+	}
+	return out
+}
+
+// A certificate with more than MaxNames names keeps the names under the
+// watched domain, wherever they stand in the list, so filler names put
+// before them cannot hide them from the CAA judgement. This holds for
+// Cert Spotter with and without certificate data, and for crt.sh.
+func TestCapKeepsWatchedNames(t *testing.T) {
+	names := append(fillerNames(150), "admin.example.nl")
+	check := func(t *testing.T, got []string) {
+		t.Helper()
+		if len(got) != MaxNames {
+			t.Fatalf("%d names kept, want %d", len(got), MaxNames)
+		}
+		if got[0] != "admin.example.nl" {
+			t.Fatalf("watched name not kept first: %v", got[:3])
+		}
+		if got[1] != "a000.filler.test" || got[MaxNames-1] != "a098.filler.test" {
+			t.Fatalf("other names not kept in their order: %v", got[1:3])
+		}
+	}
+	t.Run("certspotter", func(t *testing.T) {
+		dns, _ := json.Marshal(names)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `[{"id":"301","dns_names":%s,"issuer":{"name":"CN=Sectigo"},"not_before":"2026-10-15T00:00:00Z","not_after":"2027-10-15T00:00:00Z"},
+				{"id":"302","dns_names":%s,"issuer":{"name":"CN=R11"},"not_before":"2026-10-15T00:00:00Z","not_after":"2027-10-15T00:00:00Z","cert":{"type":"precert","data":%q}}]`,
+				dns, dns, precert(t, 0x302, "R11", names...))
+		}))
+		defer srv.Close()
+		src := &CertSpotter{Client: srv.Client(), BaseURL: srv.URL}
+		got, _, err := src.Issuances(context.Background(), "example.nl", true, "")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("err %v, %d issuances", err, len(got))
+		}
+		check(t, got[0].Names)
+		check(t, got[1].Names)
+	})
+	t.Run("crtsh", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 7, "issuer_name": "O=Sectigo Limited, CN=Sectigo RSA DV", "common_name": "a000.filler.test",
+				"name_value": strings.Join(names, "\n"), "not_before": "2026-10-15T00:00:00", "not_after": "2027-10-15T00:00:00", "serial_number": "ff"}})
+		}))
+		defer srv.Close()
+		src := &CrtSh{Client: srv.Client(), BaseURL: srv.URL}
+		got, _, err := src.Issuances(context.Background(), "admin.example.nl", false, "")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("err %v, %d issuances", err, len(got))
+		}
+		check(t, got[0].Names)
+	})
+	if got := capNames([]string{"b.test", "a.test"}, "example.nl", true); strings.Join(got, ",") != "b.test,a.test" {
+		t.Fatalf("short list changed: %v", got)
+	}
+}

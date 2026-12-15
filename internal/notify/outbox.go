@@ -61,11 +61,12 @@ type Dispatcher struct {
 	// Senders overrides the transport per channel, for tests.
 	Senders func(Channel) Sender
 
-	wake chan struct{}
-	once sync.Once
-	mu   sync.Mutex              // guards busy and held, and is held while deliveries start
-	busy map[int64]chan struct{} // per channel being delivered to; closed when that ends
-	held bool                    // a restore runs: start no deliveries
+	wake  chan struct{}
+	once  sync.Once
+	mu    sync.Mutex              // guards busy, again and held, and is held while deliveries start
+	busy  map[int64]chan struct{} // per channel being delivered to; closed when that ends
+	held  bool                    // a restore runs: start no deliveries
+	again map[int64]bool          // channels whose due alerts were left for later because they were busy
 }
 
 func (d *Dispatcher) now() time.Time {
@@ -101,6 +102,11 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-d.wake:
+		}
+		// select picks at random when a wake and the end are both ready:
+		// nothing new starts once ctx has ended.
+		if ctx.Err() != nil {
+			return
 		}
 		if err := d.start(ctx, &started); err != nil && ctx.Err() == nil {
 			d.Log.Error("alert dispatch", "err", err)
@@ -206,6 +212,10 @@ func (d *Dispatcher) start(ctx context.Context, started *sync.WaitGroup) error {
 			return err
 		}
 		if d.busy[k.channel] != nil {
+			if d.again == nil {
+				d.again = map[int64]bool{}
+			}
+			d.again[k.channel] = true
 			continue
 		}
 		if p.msg.Event == EventDigest || solo(kinds[k.channel]) {
@@ -237,8 +247,15 @@ func (d *Dispatcher) start(ctx context.Context, started *sync.WaitGroup) error {
 			defer func() {
 				d.mu.Lock()
 				delete(d.busy, ch)
+				again := d.again[ch]
+				delete(d.again, ch)
 				d.mu.Unlock()
 				close(done)
+				// Alerts that came due for this channel while it was busy
+				// were left: look again now rather than at the next tick.
+				if again {
+					d.Wake()
+				}
 			}()
 			for _, k := range keys {
 				// What is left stays pending in the outbox.

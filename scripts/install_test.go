@@ -226,6 +226,7 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 		return string(b)
 	}
 	const db = "/var/lib/tlswatch/tlswatch.db"
+	envFile := filepath.Join(root, "/etc/tlswatch.env")
 
 	// First install of the newest release, with an admin.
 	rel.setLatest("v0.2.0")
@@ -253,6 +254,10 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 	if got := read("/etc/tlswatch.env"); !strings.Contains(got, "\nTLSWATCH_DB=/var/lib/tlswatch/tlswatch.db\n") || !strings.Contains(got, "\n#TLSWATCH_LISTEN=") {
 		t.Errorf("env file: %q", got)
 	}
+	// The env file may hold secrets, so other users cannot read it.
+	if fi, err := os.Stat(envFile); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("env file mode: %v %v", fi, err)
+	}
 	if got := read("/var/lib/tlswatch/admin-link"); !strings.Contains(got, "for admin@example.org") {
 		t.Errorf("admin link: %q", got)
 	}
@@ -264,7 +269,7 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 	}
 	c := calls()
 	for _, want := range []string{"useradd --system", "chown -R tlswatch:tlswatch /", "runuser -u tlswatch tlswatch create-admin -email",
-		"systemctl daemon-reload", "systemctl enable tlswatch.service", "systemctl start tlswatch.service", "runuser -u tlswatch tlswatch healthcheck"} {
+		"chown root:tlswatch " + envFile, "systemctl daemon-reload", "systemctl enable tlswatch.service", "systemctl start tlswatch.service", "runuser -u tlswatch tlswatch healthcheck"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("no %q in:\n%s", want, c)
 		}
@@ -279,9 +284,12 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 	}
 	calls()
 
-	// An upgrade backs up the database, keeps the env file and swaps the binary.
-	envFile := filepath.Join(root, "/etc/tlswatch.env")
+	// An upgrade backs up the database, keeps the env file and swaps the
+	// binary; an env file left readable by everyone becomes 0640.
 	if err := os.WriteFile(envFile, []byte(read("/etc/tlswatch.env")+"TLSWATCH_WORKERS=4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(envFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rel.setLatest("v0.3.0")
@@ -300,6 +308,12 @@ case "$1" in start | restart) "$TLSWATCH_INSTALL_ROOT/usr/local/bin/tlswatch" se
 	}
 	if !strings.Contains(read("/etc/tlswatch.env"), "TLSWATCH_WORKERS=4") {
 		t.Error("the upgrade rewrote the env file")
+	}
+	if fi, err := os.Stat(envFile); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("env file mode after upgrade: %v %v", fi, err)
+	}
+	if !strings.Contains(out, "/etc/tlswatch.env was readable by every user") {
+		t.Errorf("the tightened env file was not reported:\n%s", out)
 	}
 	if exists("/usr/local/bin/tlswatch.prev") {
 		t.Error("tlswatch.prev left behind")

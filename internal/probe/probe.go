@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjoerd305/tlswatch/internal/netguard"
 )
 
 // Protocol is how the TLS session is started on a connection; SSH (see
@@ -696,7 +698,9 @@ var notPublic = func() []netip.Prefix {
 
 // IsPublicIP reports whether ip is a unicast address on the public
 // internet: not local (see IsLocalIP), private, multicast or one of the
-// special-purpose ranges.
+// special-purpose ranges. A NAT64 or 6to4 address is public only when the
+// IPv4 address embedded in it is, since a translator on the network may
+// forward it there (see netguard.Embedded).
 func IsPublicIP(ip net.IP) bool {
 	if IsLocalIP(ip) || ip.IsPrivate() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
 		return false
@@ -711,11 +715,32 @@ func IsPublicIP(ip net.IP) bool {
 			return false
 		}
 	}
+	for _, e := range netguard.Embedded(a) {
+		if !IsPublicIP(net.IP(e.AsSlice())) {
+			return false
+		}
+	}
 	return true
 }
 
-// IsLocalIP reports loopback, link-local and unspecified addresses.
+// IsLocalIP reports loopback, link-local and unspecified addresses, also
+// when one is embedded in a NAT64 or 6to4 address, which a translator on
+// the network may forward to it (see netguard.Embedded).
 func IsLocalIP(ip net.IP) bool {
+	if isLocal(ip) {
+		return true
+	}
+	if a, ok := netip.AddrFromSlice(ip); ok {
+		for _, e := range netguard.Embedded(a) {
+			if isLocal(net.IP(e.AsSlice())) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLocal(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 

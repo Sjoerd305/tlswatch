@@ -221,7 +221,13 @@ func (d *Dispatcher) releaseSum(ctx context.Context, asset string) (string, erro
 		if c.failErr != nil && time.Since(c.failAt) < time.Minute {
 			return "", c.failErr
 		}
-		text, sig, err := d.fetchSums(ctx)
+		// The fetch is shared by every caller, so it does not end with
+		// the request that happened to start it: an anonymous client
+		// closing its connection would otherwise cancel it, and the
+		// cancellation would be remembered for everyone for a minute.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		text, sig, err := d.fetchSums(fctx)
+		cancel()
 		if err == nil {
 			c.sums, err = VerifySums(text, sig, d.ReleaseKey)
 		}

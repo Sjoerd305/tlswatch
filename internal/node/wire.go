@@ -618,12 +618,21 @@ func parseChain(ders [][]byte) ([]*x509.Certificate, error) {
 // For trust mode system the node's verdict against its own store stands.
 func (p ProbeResult) Decode(req probe.Request, started time.Time) (probe.Result, error) {
 	r := probe.Result{Host: req.Host, Port: req.Port, Protocol: req.Protocol, ServerName: req.ServerName, StartedAt: started,
-		Duration: time.Duration(p.DurationMS) * time.Millisecond, DNSError: p.DNSError, SkippedIPv6: p.SkippedIPv6}
+		Duration: time.Duration(p.DurationMS) * time.Millisecond, DNSError: core.Clip(p.DNSError, core.TextMax)}
+	for _, ip := range p.SkippedIPv6 {
+		if len(r.SkippedIPv6) < len(p.Addresses)+16 {
+			r.SkippedIPv6 = append(r.SkippedIPv6, core.Clip(ip, core.ShortMax))
+		}
+	}
 	for _, w := range p.Addresses {
-		a := probe.Address{IP: w.IP, OK: w.OK, ErrorKind: w.ErrorKind, Error: w.Error, TLSVersion: w.TLSVersion, Cipher: w.Cipher, Group: core.Clip(w.Group, core.ShortMax),
-			Verified: w.Verified, VerifyError: w.VerifyError, Duration: time.Duration(w.DurationMS) * time.Millisecond,
-			LegacyChecked: w.LegacyChecked && legacyCovered(w.LegacyVersions), Legacy: w.Legacy,
-			SuitesChecked: w.SuitesChecked && suitesCovered(w.SuiteClasses), Suites: parseClasses(w.Suites), SuiteNames: w.SuiteNames, DHBits: w.DHBits,
+		if _, err := netip.ParseAddr(w.IP); err != nil {
+			return r, fmt.Errorf("address %q: %w", core.Clip(w.IP, core.ShortMax), err)
+		}
+		a := probe.Address{IP: w.IP, OK: w.OK, ErrorKind: w.ErrorKind, Error: core.Clip(w.Error, core.TextMax),
+			TLSVersion: core.Clip(w.TLSVersion, core.ShortMax), Cipher: core.Clip(w.Cipher, core.ShortMax), Group: core.Clip(w.Group, core.ShortMax),
+			Verified: w.Verified, VerifyError: core.Clip(w.VerifyError, core.TextMax), Duration: time.Duration(w.DurationMS) * time.Millisecond,
+			LegacyChecked: w.LegacyChecked && legacyCovered(w.LegacyVersions), Legacy: probeNames(w.Legacy),
+			SuitesChecked: w.SuitesChecked && suitesCovered(w.SuiteClasses), Suites: parseClasses(w.Suites), SuiteNames: probeNames(w.SuiteNames), DHBits: w.DHBits,
 			OCSP: w.OCSP, PQChecked: w.PQChecked, PQ: w.PQ}
 		var err error
 		if a.Chain, err = parseChain(w.Chain); err != nil {
@@ -645,6 +654,23 @@ func (p ProbeResult) Decode(req probe.Request, started time.Time) (probe.Result,
 		r.Addresses = append(r.Addresses, a)
 	}
 	return r, nil
+}
+
+// probeNamesMax bounds the version and suite names a node may report of
+// one address; the probe itself finds a handful.
+const probeNamesMax = 64
+
+// probeNames clips a node's list of version or suite names to printable
+// names of a sane length and number.
+func probeNames(in []string) []string {
+	var out []string
+	for _, n := range in {
+		if len(out) == probeNamesMax {
+			break
+		}
+		out = append(out, probe.Printable(n, 64))
+	}
+	return out
 }
 
 // judge redoes on the server what is decided there: the chain is verified

@@ -516,9 +516,10 @@ func prepare(ctx context.Context, path string, sealed, instance *secret.Key) err
 	if admins == 0 {
 		return usererr.New("The backup has no enabled admin; restoring it would lock everyone out of the settings")
 	}
-	// Nobody stays signed in, and no invite or password link or API token
-	// from before the backup comes back to life: one revoked since would.
-	for _, q := range []string{"DELETE FROM sessions", "DELETE FROM tokens", "DELETE FROM api_tokens"} {
+	// Nobody stays signed in, and no invite or password link, API token or
+	// calendar feed from before the backup comes back to life: one revoked
+	// since would.
+	for _, q := range []string{"DELETE FROM sessions", "DELETE FROM tokens", "DELETE FROM api_tokens", "DELETE FROM calendars"} {
 		if _, err := m.W.ExecContext(ctx, q); err != nil {
 			return err
 		}

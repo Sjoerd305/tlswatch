@@ -398,3 +398,50 @@ func TestSSHExportImport(t *testing.T) {
 		}
 	}
 }
+
+// Confirming a host key change pins only the key set the user reviewed,
+// and only when the keys the last check read are the set the finding is
+// about.
+func TestSSHConfirmPinsReviewedKeySet(t *testing.T) {
+	e := newEnv(t)
+	tg := e.sshTarget(nil)
+	e.applySSH(tg.ID, sshResult(sshServed("192.0.2.9", sshModern, sshEdA)))
+	e.applySSH(tg.ID, sshResult(sshServed("192.0.2.9", sshModern, sshEdB)))
+	f, ok := e.open(tg.ID)[check.HostKeyChanged]
+	if !ok {
+		t.Fatalf("change to B: %+v", e.open(tg.ID))
+	}
+	reviewed := f.Fingerprint
+	// Another key is served while the finding is open.
+	e.applySSH(tg.ID, sshResult(sshServed("192.0.2.9", sshModern, sshRSA)))
+	if _, err := e.svc.AcknowledgeReviewed(e.ctx, f.ID, "op", time.Time{}, "", reviewed); err == nil {
+		t.Fatal("confirming a key set other than the one reviewed succeeded")
+	}
+	tg, _ = e.svc.Target(e.ctx, tg.ID)
+	if len(tg.SSHPinned) != 1 || tg.SSHPinned[0].Fingerprint != sshEdA.Fingerprint || len(e.open(tg.ID)) != 1 {
+		t.Fatalf("refused confirmation: pin %+v open %v", tg.SSHPinned, e.open(tg.ID))
+	}
+
+	// Keys stored that are not the set the finding names are not pinned,
+	// even without a reviewed fingerprint.
+	if _, err := e.svc.DB.W.Exec("UPDATE targets SET ssh_keys = ? WHERE id = ?",
+		`[{"type":"ssh-ed25519","fingerprint":"`+sshEdB.Fingerprint+`"}]`, tg.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Acknowledge(e.ctx, f.ID, "op", time.Time{}, ""); err == nil {
+		t.Fatal("pinned keys the finding is not about")
+	}
+	if tg, _ = e.svc.Target(e.ctx, tg.ID); tg.SSHPinned[0].Fingerprint != sshEdA.Fingerprint || len(e.open(tg.ID)) != 1 {
+		t.Fatalf("mismatched keys: pin %+v open %v", tg.SSHPinned, e.open(tg.ID))
+	}
+
+	// The set now served and shown is pinned.
+	e.applySSH(tg.ID, sshResult(sshServed("192.0.2.9", sshModern, sshRSA)))
+	f = e.open(tg.ID)[check.HostKeyChanged]
+	if _, err := e.svc.AcknowledgeReviewed(e.ctx, f.ID, "op", time.Time{}, "", f.Fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if tg, _ = e.svc.Target(e.ctx, tg.ID); tg.SSHPinned[0].Fingerprint != sshRSA.Fingerprint || len(e.open(tg.ID)) != 0 {
+		t.Fatalf("confirmed: pin %+v open %v", tg.SSHPinned, e.open(tg.ID))
+	}
+}

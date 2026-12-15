@@ -690,7 +690,7 @@ func (s *Server) findingAck(w http.ResponseWriter, r *http.Request) {
 		comment = comment[:2000]
 	}
 	u := user(r)
-	f, err := s.Core.Acknowledge(r.Context(), id, u.DisplayName(), until, comment)
+	f, err := s.Core.AcknowledgeReviewed(r.Context(), id, u.DisplayName(), until, comment, r.PostFormValue("fingerprint"))
 	if err != nil {
 		msg, ok := usererr.Message(err)
 		if !ok {
@@ -736,7 +736,7 @@ func (s *Server) findingAckBulk(w http.ResponseWriter, r *http.Request) {
 	u := user(r)
 	acked, confirmed, failed := 0, 0, 0
 	for _, id := range ids {
-		f, err := s.Core.Acknowledge(r.Context(), id, u.DisplayName(), until, comment)
+		f, err := s.Core.AcknowledgeReviewed(r.Context(), id, u.DisplayName(), until, comment, r.PostFormValue(fmt.Sprintf("fp-%d", id)))
 		_, isUser := usererr.Message(err)
 		switch {
 		case errors.Is(err, core.ErrNotFound) || isUser:

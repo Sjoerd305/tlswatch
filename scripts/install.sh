@@ -289,9 +289,15 @@ umask 022
 mkdir -p "$ROOT$DATA" "$ROOT/usr/local/bin" "$ROOT/etc/systemd/system"
 chmod 0700 "$ROOT$DATA"
 chown -R "$OWNER" "$ROOT$DATA"
-# The env file is the operator's once written: an upgrade leaves it alone.
+# The env file is the operator's once written: an upgrade leaves its
+# contents alone. It may hold secrets such as TLSWATCH_METRICS_TOKEN, so it
+# is root:<service group> 0640: systemd reads it as root, and the service's
+# user can still load it for the tlswatch commands.
 if [ ! -e "$ROOT$ENVFILE" ]; then
-	cat >"$ROOT$ENVFILE" <<EOF
+	(
+		umask 077
+		cat >"$ROOT$ENVFILE"
+	) <<EOF
 # tlswatch server, written by the install script. Settings are made in the
 # web UI; a variable here overrides its setting and shows it read-only there.
 # Restart after a change: systemctl restart tlswatch
@@ -313,9 +319,17 @@ TLSWATCH_DB=$DATA/tlswatch.db
 #TLSWATCH_WORKERS=8
 #TLSWATCH_RETENTION_DAYS=180
 EOF
+	chown "root:${OWNER#*:}" "$ROOT$ENVFILE"
+	chmod 0640 "$ROOT$ENVFILE"
 	echo "wrote $ENVFILE"
 else
 	echo "kept $ENVFILE"
+	# Earlier versions of this script left it readable by every user.
+	if [ -n "$(find "$ROOT$ENVFILE" -prune -perm /007)" ]; then
+		chown "root:${OWNER#*:}" "$ROOT$ENVFILE"
+		chmod 0640 "$ROOT$ENVFILE"
+		echo "$ENVFILE was readable by every user; it is now root:${OWNER#*:} 0640"
+	fi
 fi
 set -a
 # shellcheck disable=SC1090

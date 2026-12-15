@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,12 +249,50 @@ func (s *Service) alerts(ctx context.Context, of string, arg int64, limit int) (
 // Acknowledge acknowledges a finding, optionally until a date. On a change
 // finding it resolves the finding and, for a pinned target, re-pins.
 func (s *Service) Acknowledge(ctx context.Context, id int64, user string, until time.Time, comment string) (Finding, error) {
+	return s.AcknowledgeReviewed(ctx, id, user, until, comment, "")
+}
+
+// errFindingChanged refuses to confirm a change finding whose certificate or
+// key set is no longer the one the user reviewed.
+var errFindingChanged = usererr.New("The finding changed since it was shown: review the new certificate or host keys and confirm again")
+
+// pinSSHKeysTx pins the key set the last check read, but only when it is the
+// set the host_key_changed finding f is about.
+func pinSSHKeysTx(ctx context.Context, tx *sql.Tx, f Finding, user string, now int64) error {
+	var proto, raw string
+	err := tx.QueryRowContext(ctx, "SELECT protocol, ssh_keys FROM targets WHERE id = ?", f.TargetID).Scan(&proto, &raw)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (proto != string(probe.SSH) || raw == "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var keys []check.SSHKey
+	if err := json.Unmarshal([]byte(raw), &keys); err != nil {
+		return fmt.Errorf("target %d: ssh_keys: %w", f.TargetID, err)
+	}
+	if len(keys) == 0 || check.SSHKeySetID(keys) != f.Fingerprint {
+		return errFindingChanged
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE targets SET ssh_pinned = ?, pin_source = ?, pin_by = ?, pinned_at = ? WHERE id = ? AND ssh_keys = ?",
+		raw, PinAccepted, user, now, f.TargetID, raw)
+	return err
+}
+
+// AcknowledgeReviewed is Acknowledge with the fingerprint the user reviewed.
+// When reviewed is set, a change finding is only confirmed while its
+// fingerprint is still that one, so a check that replaced the certificate or
+// key set in the meantime does not get pinned unseen.
+func (s *Service) AcknowledgeReviewed(ctx context.Context, id int64, user string, until time.Time, comment, reviewed string) (Finding, error) {
 	f, err := s.Finding(ctx, id)
 	if err != nil {
 		return f, err
 	}
 	if !f.Open() {
 		return f, usererr.New("The finding is already resolved")
+	}
+	if f.Kind.AckResolves() && reviewed != "" && reviewed != f.Fingerprint {
+		return f, errFindingChanged
 	}
 	now := s.now().Unix()
 	var untilU int64
@@ -277,22 +317,29 @@ func (s *Service) Acknowledge(ctx context.Context, id int64, user string, until 
 				return f, err
 			}
 		}
-		if f.Kind == check.HostKeyChanged {
-			// The set the last check read is the one the finding is about.
-			if _, err := tx.ExecContext(ctx, "UPDATE targets SET ssh_pinned = ssh_keys, pin_source = ?, pin_by = ?, pinned_at = ? WHERE id = ? AND protocol = ? AND ssh_keys != ''",
-				PinAccepted, user, now, f.TargetID, string(probe.SSH)); err != nil {
+		if f.Kind == check.HostKeyChanged && f.TargetID != 0 {
+			if err := pinSSHKeysTx(ctx, tx, f, user, now); err != nil {
 				return f, err
 			}
 		}
 	}
 	// Only while still open: a check may have resolved it since it was
-	// read, and an acknowledgement must not reopen it.
-	res, err := tx.ExecContext(ctx, "UPDATE findings SET ack_by=?, ack_at=?, ack_until=?, ack_comment=?, resolved_at=? WHERE id=? AND resolved_at = 0",
-		user, now, untilU, strings.TrimSpace(comment), resolved, id)
+	// read, and an acknowledgement must not reopen it. A change finding is
+	// only confirmed while it is still about the fingerprint pinned above.
+	q := "UPDATE findings SET ack_by=?, ack_at=?, ack_until=?, ack_comment=?, resolved_at=? WHERE id=? AND resolved_at = 0"
+	args := []any{user, now, untilU, strings.TrimSpace(comment), resolved, id}
+	if f.Kind.AckResolves() {
+		q += " AND fingerprint = ?"
+		args = append(args, f.Fingerprint)
+	}
+	res, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
 		return f, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		if f.Kind.AckResolves() {
+			return f, usererr.New("The finding was resolved or changed since it was shown")
+		}
 		return f, usererr.New("The finding is already resolved")
 	}
 	if f.TargetID != 0 {

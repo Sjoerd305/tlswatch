@@ -71,21 +71,26 @@ type Commands struct {
 // InstallCommands returns the commands for a token on a server of version.
 // The Docker command pins the image tag of the server's version, so the
 // customer's image routine keeps the node on it.
+//
+// No command puts the token on a command line, where any user of the
+// machine could read it in the process list while the command runs: curl
+// reads it as a header from its standard input, written there by printf,
+// a shell builtin, and docker takes it from its own environment.
 func InstallCommands(server, token, version string) Commands {
 	tag := "latest"
 	if IsRelease(version) {
 		tag = version
 	}
 	srv, tok := shellArg(server), shellArg(token)
-	script := fmt.Sprintf("curl -fsSL %s | sudo sh", shellArg(server+Prefix+"/install/"+token))
+	header := fmt.Sprintf("printf 'Authorization: Bearer %%s\\n' %s | curl -fsSL -H @-", tok)
 	return Commands{
-		Script: script,
-		Docker: fmt.Sprintf("docker run -d --name tlswatch-node --restart unless-stopped -v tlswatch-node:/data -e TLSWATCH_NODE_TOKEN=%s %s:%s node -server %s",
+		Script: fmt.Sprintf("%s %s | sudo sh", header, shellArg(server+Prefix+"/install")),
+		Docker: fmt.Sprintf("TLSWATCH_NODE_TOKEN=%s docker run -d --name tlswatch-node --restart unless-stopped -v tlswatch-node:/data -e TLSWATCH_NODE_TOKEN %s:%s node -server %s",
 			tok, Image, tag, srv),
-		Manual: fmt.Sprintf("curl -fsSL -D headers -o tlswatch %s\n"+
+		Manual: fmt.Sprintf("%[4]s -D headers -o tlswatch %[1]s\n"+
 			"tr -d '\\r' <headers | awk 'tolower($1)==\"x-tlswatch-sha256:\" {print $2 \"  tlswatch\"}' | sha256sum -c && chmod +x tlswatch\n"+
 			"TLSWATCH_NODE_TOKEN=%[3]s ./tlswatch node enrol -server %[2]s -data ./tlswatch-node\n"+
-			"./tlswatch node -server %[2]s -data ./tlswatch-node", shellQuote(server+Prefix+"/download/linux/amd64?token="+token), srv, tok),
+			"./tlswatch node -server %[2]s -data ./tlswatch-node", shellArg(server+Prefix+"/download/linux/amd64"), srv, tok, header),
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/auth"
 	"github.com/sjoerd305/tlswatch/internal/authz"
@@ -132,5 +133,36 @@ func TestSignInEventsAudited(t *testing.T) {
 	}
 	if code := post(u.Email, pw); code != http.StatusSeeOther || count("user.signin") != 1 {
 		t.Fatalf("sign-in: %d, %d rows", code, count("user.signin"))
+	}
+}
+
+// A flood of sign-ins against a locked account writes one lockout row per
+// lock, not one per request: the audit log is kept for a year.
+func TestLockedSignInsAuditedOnce(t *testing.T) {
+	hs := newHarness(t)
+	ctx := context.Background()
+	u, _ := hs.srv.Auth.UserByID(ctx, hs.userID(authz.Viewer))
+	c := &http.Cookie{Name: csrfCookie, Value: "csrf-token-1234567890ab"}
+	post := func() int {
+		return hs.signedOut("POST", "/login", url.Values{"csrf": {c.Value}, "email": {u.Email}, "password": {"not the password at all"}}, c).Code
+	}
+	count := func(details string) int {
+		return hs.count(fmt.Sprintf("SELECT COUNT(*) FROM audit WHERE action = 'user.signin.failed' AND user_email = '%s' AND details LIKE '%s%%'", u.Email, details))
+	}
+	for i := 0; i < 40; i++ {
+		if code := post(); code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d", i, code)
+		}
+	}
+	if wrong, locked := count("wrong password"), count("locked"); wrong != 4 || locked != 1 {
+		t.Fatalf("%d wrong-password rows and %d lockout rows, want 4 and 1", wrong, locked)
+	}
+	// Once the window has passed, a lock is audited again.
+	later := time.Now().Add(lockAuditWindow + time.Minute)
+	hs.srv.Now = func() time.Time { return later }
+	post()
+	post()
+	if n := count("locked"); n != 2 {
+		t.Fatalf("%d lockout rows after the window, want 2", n)
 	}
 }

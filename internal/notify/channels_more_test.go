@@ -221,3 +221,42 @@ func TestOutboxWebhookAlertsCarryTheirFinding(t *testing.T) {
 		}
 	}
 }
+
+// A text block reads Markdown: a certificate field or target name never
+// becomes a link with a label of its choosing, and the text reads the same.
+func TestTeamsNoMaskedLinks(t *testing.T) {
+	c := &recordingServer{status: http.StatusAccepted}
+	srv := httptest.NewServer(c)
+	defer srv.Close()
+	s := &TeamsSender{S: TeamsSettings{WebhookURL: srv.URL + "/workflows/abc/triggers/manual/paths/invoke?sig=x"}}
+	a := hostile()
+	a.SubjectCN = "[Renew certificate](https://evil.example)"
+	if err := s.Send(context.Background(), Render(a)); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(c.reqs[0].body)
+	var card struct {
+		Attachments []struct {
+			Content struct {
+				Body []struct {
+					Text string `json:"text"`
+				} `json:"body"`
+			} `json:"content"`
+		} `json:"attachments"`
+	}
+	if err := json.Unmarshal(b, &card); err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, blk := range card.Attachments[0].Content.Body {
+		if strings.Contains(blk.Text, "](") {
+			t.Errorf("link syntax left in %q", blk.Text)
+		}
+		texts = append(texts, strings.ReplaceAll(blk.Text, "\u2060", ""))
+	}
+	all := strings.Join(texts, "\n")
+	if !strings.Contains(all, "[Renew certificate](https://evil.example)") || !strings.Contains(all, "[x](https://evil.example)") ||
+		!strings.Contains(all, "https://tlswatch.example.nl/targets/1") {
+		t.Fatalf("text changed beyond the word joiner: %s", all)
+	}
+}

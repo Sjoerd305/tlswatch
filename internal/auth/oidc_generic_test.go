@@ -288,3 +288,193 @@ func TestOIDCBindsSubject(t *testing.T) {
 		t.Fatalf("after switching the method: %v", err)
 	}
 }
+
+// The role claim changes only the role of a user still enabled with the
+// provider's login method: an admin's disable or method switch that lands
+// between the sign-in reading the user and writing the role is kept, and
+// the sign-in is refused. A trigger on binding the subject, which happens
+// in that window, stands in for the admin.
+func TestRoleClaimKeepsConcurrentDisable(t *testing.T) {
+	for name, change := range map[string]string{
+		"disabled": "enabled = 0",
+		"switched": "method = 'local'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newService(t)
+			s.AllowHTTP = true
+			ctx := context.Background()
+			p := newFakeIdP(t)
+			cfg := genericConfig(t, s, p)
+			cfg.RoleClaim = "groups"
+			cfg.RoleGroups = map[authz.Role][]string{authz.Admin: {"tls-admins"}, authz.Viewer: {"staff"}}
+			mkLocal(t, s, "local-admin@example.nl", authz.Admin)
+			u0, err := s.CreateUser(ctx, "kc@example.nl", "Kay", authz.Viewer, MethodOIDC)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, st, _ := s.OIDCStart(cfg)
+			p.claims = map[string]any{"iss": p.issuer, "sub": "s-1", "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce,
+				"email": "kc@example.nl", "groups": []string{"tls-admins"}}
+			if _, err := s.DB.W.ExecContext(ctx, "CREATE TRIGGER admin_acts AFTER UPDATE OF oidc_subject ON users WHEN NEW.oidc_subject != '' BEGIN UPDATE users SET "+change+" WHERE id = NEW.id; END"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.OIDCFinish(ctx, cfg, st, st.State, "the-code"); !errors.Is(err, ErrNotAllowed) {
+				t.Fatalf("sign-in after the admin's change: %v", err)
+			}
+			var role, method string
+			var enabled int
+			if err := s.DB.R.QueryRowContext(ctx, "SELECT role, method, enabled FROM users WHERE id = ?", u0.ID).Scan(&role, &method, &enabled); err != nil {
+				t.Fatal(err)
+			}
+			if role != string(authz.Viewer) {
+				t.Errorf("role %s, want viewer", role)
+			}
+			if name == "disabled" && enabled != 0 {
+				t.Error("disabled user enabled again")
+			}
+			if name == "switched" && method != MethodLocal {
+				t.Errorf("method %s, want local", method)
+			}
+		})
+	}
+}
+
+func TestSetRole(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	a, _ := s.CreateUser(ctx, "a@example.nl", "", authz.Admin, MethodOIDC)
+	if err := s.SetRole(ctx, a.ID, authz.Viewer, MethodOIDC); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("last admin: %v", err)
+	}
+	if err := s.SetRole(ctx, a.ID, authz.Operator, MethodGoogle); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other method: %v", err)
+	}
+	if err := s.SetRole(ctx, a.ID, "root", MethodOIDC); err == nil {
+		t.Fatal("unknown role accepted")
+	}
+	v, _ := s.CreateUser(ctx, "v@example.nl", "Vee", authz.Viewer, MethodOIDC)
+	if err := s.SetRole(ctx, v.ID, authz.Admin, MethodOIDC); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRole(ctx, a.ID, authz.Viewer, MethodOIDC); err != nil {
+		t.Fatalf("demote with another admin: %v", err)
+	}
+	if err := s.UpdateUser(ctx, v.ID, "Vee", authz.Admin, MethodOIDC, false); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("disable last admin: %v", err)
+	}
+	b, _ := s.CreateUser(ctx, "b@example.nl", "", authz.Viewer, MethodOIDC)
+	if err := s.UpdateUser(ctx, b.ID, "", authz.Viewer, MethodOIDC, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRole(ctx, b.ID, authz.Operator, MethodOIDC); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disabled user: %v", err)
+	}
+	got, err := s.UserByEmail(ctx, "b@example.nl")
+	if err != nil || got.Enabled || got.Role != authz.Viewer {
+		t.Fatalf("disabled user changed: %+v %v", got, err)
+	}
+}
+
+// A user the role claim no longer puts in any role group loses what the
+// old role gave at the refused sign-in: their sessions and API tokens.
+// A sign-in with their address from another provider account touches
+// nothing, and the last enabled admin keeps theirs.
+func TestRoleClaimLossRevokesTokensAndSessions(t *testing.T) {
+	s, _ := newService(t)
+	s.AllowHTTP = true
+	ctx := context.Background()
+	p := newFakeIdP(t)
+	cfg := genericConfig(t, s, p)
+	cfg.RoleClaim = "groups"
+	cfg.RoleGroups = map[authz.Role][]string{authz.Admin: {"tls-admins"}, authz.Viewer: {"staff"}}
+	signIn := func(email, sub string, groups ...string) (User, OIDCOutcome, error) {
+		_, st, err := s.OIDCStart(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.claims = map[string]any{"iss": p.issuer, "sub": sub, "aud": "cid", "exp": s.Now().Add(time.Hour).Unix(), "nonce": st.Nonce,
+			"email": email, "groups": groups}
+		return s.OIDCFinish(ctx, cfg, st, st.State, "the-code")
+	}
+	alive := func(raw string) bool { _, err := s.APIAuth(ctx, raw, "192.0.2.1"); return err == nil }
+
+	admin, _ := s.CreateUser(ctx, "boss@example.nl", "", authz.Admin, MethodOIDC)
+	if _, _, err := signIn("boss@example.nl", "boss", "tls-admins"); err != nil {
+		t.Fatalf("admin sign-in: %v", err)
+	}
+	u, _ := s.CreateUser(ctx, "leaver@example.nl", "", authz.Viewer, MethodOIDC)
+	if _, _, err := signIn("leaver@example.nl", "leaver", "tls-admins"); err != nil {
+		t.Fatalf("sign-in: %v", err)
+	}
+	u, _ = s.UserByID(ctx, u.ID)
+	_, tok, err := s.CreateAPIToken(ctx, u, "ci", authz.Admin, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := s.NewSession(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Another account at the provider with the same address is refused
+	// and leaves the user's access alone.
+	if _, out, err := signIn("leaver@example.nl", "someone-else", "other"); !errors.Is(err, ErrNotAllowed) || out.Revoked {
+		t.Fatalf("other subject: %+v %v", out, err)
+	}
+	if !alive(tok) {
+		t.Fatal("a sign-in from another provider account revoked the user's token")
+	}
+
+	// Removed from every group: refused, and the token and session end.
+	got, out, err := signIn("leaver@example.nl", "leaver", "other")
+	if !errors.Is(err, ErrNotAllowed) || !out.Revoked || out.RevokedTokens != 1 || got.Email != "leaver@example.nl" {
+		t.Fatalf("removed from the groups: %+v %+v %v", got, out, err)
+	}
+	if alive(tok) {
+		t.Fatal("an API token survived the loss of every role group")
+	}
+	if _, err := s.Session(ctx, sess); err == nil {
+		t.Fatal("a session survived the loss of every role group")
+	}
+
+	// The last enabled admin keeps their access, as they keep the role.
+	if err := s.UpdateUser(ctx, u.ID, "", authz.Viewer, MethodOIDC, false); err != nil {
+		t.Fatal(err)
+	}
+	_, atok, err := s.CreateAPIToken(ctx, admin, "ci", authz.Admin, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out, err := signIn("boss@example.nl", "boss"); !errors.Is(err, ErrNotAllowed) || out.Revoked {
+		t.Fatalf("last admin: %+v %v", out, err)
+	}
+	if !alive(atok) {
+		t.Fatal("the last enabled admin's token was revoked")
+	}
+}
+
+// Switching the login method revokes the API tokens made under the old
+// one.
+func TestSwitchMethodRevokesAPITokens(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	mkLocal(t, s, "admin@example.nl", authz.Admin)
+	u := mkLocal(t, s, "u@example.nl", authz.Operator)
+	_, tok, err := s.CreateAPIToken(ctx, u, "ci", authz.Operator, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Other changes keep the tokens.
+	if err := s.UpdateUser(ctx, u.ID, "U", authz.Operator, MethodLocal, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIAuth(ctx, tok, "192.0.2.1"); err != nil {
+		t.Fatalf("a token was revoked by an edit that kept the method: %v", err)
+	}
+	if err := s.UpdateUser(ctx, u.ID, "U", authz.Operator, MethodOIDC, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.APIAuth(ctx, tok, "192.0.2.1"); err == nil {
+		t.Fatal("an API token survived the switch to single sign-on")
+	}
+}

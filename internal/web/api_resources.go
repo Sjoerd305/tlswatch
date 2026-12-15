@@ -801,8 +801,9 @@ func (s *Server) apiFindingGet(w http.ResponseWriter, r *http.Request) {
 
 // apiAckInput is the body of an acknowledgement.
 type apiAckInput struct {
-	Until   string `json:"until,omitempty" doc:"YYYY-MM-DD (through the end of that day in the instance's time zone) or an RFC 3339 time; left out, until the finding resolves."`
-	Comment string `json:"comment,omitempty" doc:"Up to 2000 characters."`
+	Until       string `json:"until,omitempty" doc:"YYYY-MM-DD (through the end of that day in the instance's time zone) or an RFC 3339 time; left out, until the finding resolves."`
+	Comment     string `json:"comment,omitempty" doc:"Up to 2000 characters."`
+	Fingerprint string `json:"fingerprint,omitempty" doc:"The fingerprint of the finding as reviewed. When set, a change finding whose fingerprint has changed since is not confirmed and the call fails with 409."`
 }
 
 func (s *Server) apiFindingAck(w http.ResponseWriter, r *http.Request) {
@@ -829,7 +830,7 @@ func (s *Server) apiFindingAck(w http.ResponseWriter, r *http.Request) {
 		apiInvalid(w, map[string]string{"comment": "limited to 2000 characters"})
 		return
 	}
-	f, err := s.Core.Acknowledge(r.Context(), id, actor(r), until, in.Comment)
+	f, err := s.Core.AcknowledgeReviewed(r.Context(), id, actor(r), until, in.Comment, in.Fingerprint)
 	if msg, isUser := usererr.Message(err); isUser {
 		apiFail(w, http.StatusConflict, "conflict", msg)
 		return

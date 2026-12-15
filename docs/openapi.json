@@ -8,6 +8,10 @@
             "description": "Up to 2000 characters.",
             "type": "string"
           },
+          "fingerprint": {
+            "description": "The fingerprint of the finding as reviewed. When set, a change finding whose fingerprint has changed since is not confirmed and the call fails with 409.",
+            "type": "string"
+          },
           "until": {
             "description": "YYYY-MM-DD (through the end of that day in the instance's time zone) or an RFC 3339 time; left out, until the finding resolves.",
             "type": "string"

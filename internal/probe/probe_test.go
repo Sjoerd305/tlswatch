@@ -527,6 +527,18 @@ func TestProtocols(t *testing.T) {
 	if !IsLocalIP(net.ParseIP("127.0.0.1")) || !IsLocalIP(net.ParseIP("fe80::1")) || IsLocalIP(net.ParseIP("10.0.0.1")) {
 		t.Fatal("IsLocalIP")
 	}
+	// A NAT64 or 6to4 gateway may forward these to the loopback or
+	// link-local IPv4 address inside.
+	for _, ip := range []string{"64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::", "2002:7f00:1::", "2002:a9fe:a9fe::1"} {
+		if !IsLocalIP(net.ParseIP(ip)) {
+			t.Errorf("%s not local", ip)
+		}
+	}
+	for _, ip := range []string{"64:ff9b::a00:1", "64:ff9b::cb00:7107", "2002:cb00:7107::1", "2001:db8::7f00:1"} {
+		if IsLocalIP(net.ParseIP(ip)) {
+			t.Errorf("%s local", ip)
+		}
+	}
 }
 
 func TestReadLineLimits(t *testing.T) {

@@ -160,7 +160,7 @@
   <p class="muted">Reminders stop. Escalation and the recovery notice still go out. Visible to everyone on the finding.</p>
   {{- end}}
   <form method="post" action="/findings/{{$f.ID}}/ack" class="stack gap-sm">
-    {{template "csrf" $p.CSRF}}<input type="hidden" name="next" value="{{$d.Next}}">
+    {{template "csrf" $p.CSRF}}<input type="hidden" name="next" value="{{$d.Next}}">{{if $f.Kind.AckResolves}}<input type="hidden" name="fingerprint" value="{{$f.Fingerprint}}">{{end}}
     {{- if not $f.Kind.AckResolves}}
     <div class="field"><label class="label" for="ack-until">Until</label><input id="ack-until" name="until" class="input mono w150" type="date" value="{{$d.Until}}" placeholder="YYYY-MM-DD"><span class="help">Reminders resume after this date if still open. Leave empty for until resolved.</span></div>
     {{- end}}
