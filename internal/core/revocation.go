@@ -62,15 +62,18 @@ type CRL struct {
 	// Partial says only the serials of the leaves an unverified chain
 	// served are held, not every serial the CRL lists.
 	Partial bool
+	// Unverified says the last recorded attempt was made for a chain that
+	// did not verify, so it says nothing to a chain that does.
+	Unverified bool
 }
 
 const crlCols = `c.id, c.url, c.issuer_key, c.this_update, c.next_update, c.fetched_at, c.attempted_at, c.fail_streak, c.error,
-	c.entries, c.size, COALESCE(c.node_id, 0), COALESCE(n.name, ''), c.partial`
+	c.entries, c.size, COALESCE(c.node_id, 0), COALESCE(n.name, ''), c.partial, c.unverified`
 
 func scanCRL(r interface{ Scan(...any) error }) (CRL, error) {
 	var c CRL
 	err := r.Scan(&c.ID, &c.URL, &c.IssuerKey, &c.ThisUpdate, &c.NextUpdate, &c.FetchedAt, &c.AttemptedAt, &c.FailStreak, &c.Error,
-		&c.Entries, &c.Size, &c.NodeID, &c.NodeName, &c.Partial)
+		&c.Entries, &c.Size, &c.NodeID, &c.NodeName, &c.Partial, &c.Unverified)
 	return c, err
 }
 
@@ -244,10 +247,13 @@ func (s *Service) refreshCRL(ctx context.Context, ref crlRef, fetch func(context
 		// verify neither fetches it nor records its attempt there, so it
 		// cannot hold back or fail the CRL other leaves rely on.
 		return nil
+	case !ref.trusted && !old.Unverified && (old.Partial || old.FetchedAt == 0):
+		// A chain that verifies tried last and has no full copy yet. Its
+		// count of failures and its next fetch stay its own.
+		return nil
 	case s.now().Sub(time.Unix(old.AttemptedAt, 0)) >= CRLEvery-crlSlack:
-	case ref.trusted && old.IssuerKey != key && (old.Partial || old.FetchedAt == 0),
-		ref.trusted && old.Partial && old.FailStreak == 0:
-		// Held only for an unverified chain, or never fetched for this
+	case ref.trusted && (old.Unverified || old.IssuerKey != key && old.FetchedAt == 0):
+		// Last tried for an unverified chain, or never fetched for this
 		// issuer: a chain that verifies fetches the full list itself, once
 		// a day again when that fails.
 	default:
@@ -268,7 +274,13 @@ func (s *Service) refreshCRL(ctx context.Context, ref crlRef, fetch func(context
 		if s.Log != nil {
 			s.Log.Warn("crl not usable", "url", ref.url, "node_id", nodeID, "err", err)
 		}
-		return s.crlFailed(ctx, ref.url, key, nodeID, err)
+		if !ref.trusted && old.ID != 0 && !old.Unverified {
+			// The copy is a verified chain's. The two are not fetched the
+			// same way (see RefreshCRLs), so this failure does not mean
+			// that chain's fetch would fail: it is not recorded there.
+			return nil
+		}
+		return s.crlFailed(ctx, ref.url, key, nodeID, !ref.trusted, err)
 	}
 	// An unverified chain keeps only its own leaves' serials, so a CRL
 	// its operator made cannot fill the database; a copy a verified chain
@@ -282,20 +294,20 @@ func (s *Service) refreshCRL(ctx context.Context, ref crlRef, fetch func(context
 
 // crlFailed records a fetch that failed; the serials held stay. A URL
 // never fetched takes the issuer of this attempt, so revocation_unknown
-// can name it, and starts its count of failures again when that issuer
-// changes.
-func (s *Service) crlFailed(ctx context.Context, url, key string, nodeID int64, cause error) error {
-	_, err := s.DB.W.ExecContext(ctx, `INSERT INTO crls(url, issuer_key, attempted_at, fail_streak, error, node_id) VALUES(?,?,?,1,?,?)
+// can name it. The count of failures starts again when that issuer changes,
+// and when a verified chain fails after an unverified one.
+func (s *Service) crlFailed(ctx context.Context, url, key string, nodeID int64, unverified bool, cause error) error {
+	_, err := s.DB.W.ExecContext(ctx, `INSERT INTO crls(url, issuer_key, attempted_at, fail_streak, error, node_id, unverified) VALUES(?,?,?,1,?,?,?)
 		ON CONFLICT(url) DO UPDATE SET attempted_at = excluded.attempted_at,
-			fail_streak = CASE WHEN fetched_at = 0 AND issuer_key != excluded.issuer_key THEN 1 ELSE fail_streak + 1 END, error = excluded.error,
-			node_id = excluded.node_id, issuer_key = CASE WHEN fetched_at = 0 THEN excluded.issuer_key ELSE issuer_key END`,
-		url, key, s.now().Unix(), Clip(cause.Error(), TextMax), nullID(nodeID))
+			fail_streak = CASE WHEN fetched_at = 0 AND issuer_key != excluded.issuer_key OR unverified != excluded.unverified THEN 1 ELSE fail_streak + 1 END, error = excluded.error,
+			node_id = excluded.node_id, unverified = excluded.unverified, issuer_key = CASE WHEN fetched_at = 0 THEN excluded.issuer_key ELSE issuer_key END`,
+		url, key, s.now().Unix(), Clip(cause.Error(), TextMax), nullID(nodeID), unverified)
 	return err
 }
 
 // storeCRL caches a verified CRL. One with the same issue time as the copy
 // held only marks the fetch; another replaces the serials. A non-nil only
-// keeps just those serials and marks the copy partial.
+// keeps just those serials and marks the copy partial and unverified.
 func (s *Service) storeCRL(ctx context.Context, url, key string, nodeID int64, rl *x509.RevocationList, size int, only map[string]bool) error {
 	now := s.now().Unix()
 	tx, err := s.DB.W.BeginTx(ctx, nil)
@@ -312,12 +324,12 @@ func (s *Service) storeCRL(ctx context.Context, url, key string, nodeID int64, r
 	}
 	partial := only != nil
 	same := err == nil && thisUpdate == rl.ThisUpdate.Unix() && oldKey == key && !oldPartial && !partial
-	if _, err := tx.ExecContext(ctx, `INSERT INTO crls(url, issuer_key, this_update, next_update, fetched_at, attempted_at, fail_streak, error, entries, size, node_id, partial)
-		VALUES(?,?,?,?,?,?,0,'',?,?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO crls(url, issuer_key, this_update, next_update, fetched_at, attempted_at, fail_streak, error, entries, size, node_id, partial, unverified)
+		VALUES(?,?,?,?,?,?,0,'',?,?,?,?,?)
 		ON CONFLICT(url) DO UPDATE SET issuer_key = excluded.issuer_key, this_update = excluded.this_update, next_update = excluded.next_update,
 			fetched_at = excluded.fetched_at, attempted_at = excluded.attempted_at, fail_streak = 0, error = '', entries = excluded.entries,
-			size = excluded.size, node_id = excluded.node_id, partial = excluded.partial`,
-		url, key, rl.ThisUpdate.Unix(), rl.NextUpdate.Unix(), now, now, len(rl.RevokedCertificateEntries), size, nullID(nodeID), partial); err != nil {
+			size = excluded.size, node_id = excluded.node_id, partial = excluded.partial, unverified = excluded.unverified`,
+		url, key, rl.ThisUpdate.Unix(), rl.NextUpdate.Unix(), now, now, len(rl.RevokedCertificateEntries), size, nullID(nodeID), partial, partial); err != nil {
 		return err
 	}
 	if !same {
