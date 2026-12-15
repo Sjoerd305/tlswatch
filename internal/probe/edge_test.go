@@ -374,6 +374,10 @@ func TestIsPublicIP(t *testing.T) {
 		"100.64.0.1": false, "100.127.255.254": false, "192.0.0.8": false, "198.18.0.1": false, "203.0.113.9": false,
 		"240.0.0.1": false, "255.255.255.255": false, "224.0.0.1": false, "ff02::1": false,
 		"64:ff9b:1::a00:1": false, "2001:db8::1": false, "100::1": false,
+		// NAT64 and 6to4 forms go by the IPv4 address inside.
+		"64:ff9b::808:808": true, "2002:808:808::1": true,
+		"64:ff9b::a00:1": false, "64:ff9b::c0a8:101": false, "64:ff9b::6440:1": false, "64:ff9b::a9fe:a9fe": false,
+		"2002:a00:1::1": false, "2002:ac10:505::1": false, "2002:7f00:1::1": false,
 	} {
 		if got := IsPublicIP(net.ParseIP(s)); got != want {
 			t.Errorf("%s: %v, want %v", s, got, want)

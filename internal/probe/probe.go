@@ -698,7 +698,9 @@ var notPublic = func() []netip.Prefix {
 
 // IsPublicIP reports whether ip is a unicast address on the public
 // internet: not local (see IsLocalIP), private, multicast or one of the
-// special-purpose ranges.
+// special-purpose ranges. A NAT64 or 6to4 address is public only when the
+// IPv4 address embedded in it is, since a translator on the network may
+// forward it there (see netguard.Embedded).
 func IsPublicIP(ip net.IP) bool {
 	if IsLocalIP(ip) || ip.IsPrivate() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
 		return false
@@ -710,6 +712,11 @@ func IsPublicIP(ip net.IP) bool {
 	a = a.Unmap()
 	for _, p := range notPublic {
 		if p.Contains(a) {
+			return false
+		}
+	}
+	for _, e := range netguard.Embedded(a) {
+		if !IsPublicIP(net.IP(e.AsSlice())) {
 			return false
 		}
 	}
