@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjoerd305/tlswatch/internal/check"
+	"github.com/sjoerd305/tlswatch/internal/crl"
 	"github.com/sjoerd305/tlswatch/internal/notify"
 	"github.com/sjoerd305/tlswatch/internal/probe"
 )
@@ -352,6 +355,109 @@ func TestCRLOfUntrustedChainCannotHoldBackOthers(t *testing.T) {
 		if _, revoked := open[check.Revoked]; revoked != (day == check.UnknownAfter+1) {
 			t.Fatalf("day %d: revoked=%v", day, revoked)
 		}
+	}
+}
+
+// A chain that does not verify may well come from the same CA as one that
+// does (an expired certificate, a wrong host name), and its fetch may fail
+// where the other's works: it goes past the proxy and only to a public
+// address. Its failures must not hold back the verified chain then either.
+func TestCRLOfUntrustedChainSameIssuerCannotHoldBackOthers(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%v", held), func(t *testing.T) {
+			e := newEnv(t)
+			iss := crlCA(t)
+			cs := &crlServer{ca: iss, issued: time.Now().Add(-time.Hour)}
+			srv := httptest.NewServer(cs)
+			defer srv.Close()
+			url := srv.URL + "/shared.crl"
+			leaf := crlLeaf(t, iss, url)
+			good := result(served("192.0.2.1", leaf, iss.cert))
+			verified := crlRefs(good)[0]
+			expired := crlRefs(result(unverified("192.0.2.66", crlLeaf(t, iss, url), iss.cert)))[0]
+			works := func(ctx context.Context, u string) ([]byte, error) { return crl.Fetch(ctx, srv.Client(), u) }
+			blocked := func(context.Context, string) ([]byte, error) { return nil, errors.New("no direct way out") }
+			run := func(ref crlRef, fetch func(context.Context, string) ([]byte, error)) CRL {
+				t.Helper()
+				if err := e.svc.refreshCRL(e.ctx, ref, fetch, 0); err != nil {
+					t.Fatal(err)
+				}
+				c, err := e.svc.CRLByURL(e.ctx, url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return c
+			}
+			if held {
+				run(verified, works)
+			}
+			for day := 1; day <= check.UnknownAfter+1; day++ {
+				e.clock.Add(CRLEvery)
+				cs.mu.Lock()
+				cs.issued = cs.issued.Add(CRLEvery)
+				cs.revoked = []*big.Int{leaf.SerialNumber}
+				cs.mu.Unlock()
+				before := cs.fetches
+				run(expired, blocked)
+				c := run(verified, works)
+				if cs.fetches != before+1 || c.FailStreak != 0 || c.Unverified || c.Partial {
+					t.Fatalf("day %d: fetches=%d %+v", day, cs.fetches-before, c)
+				}
+				st, err := e.svc.crlStatus(e.ctx, good)
+				if got := st[probe.Fingerprint(leaf)]; err != nil || !got.Revoked || got.Unknown != "" {
+					t.Fatalf("day %d: %+v %v", day, got, err)
+				}
+				// The fetch of the day is done: neither chain fetches again.
+				run(expired, works)
+				run(verified, works)
+				if cs.fetches != before+1 {
+					t.Fatalf("day %d: fetched again", day)
+				}
+			}
+		})
+	}
+}
+
+// When the verified chain's own fetch fails, it is tried once a day and
+// counted from its own first failure, whatever an unverified chain of the
+// same issuer did before or does in between.
+func TestCRLVerifiedFailuresAreItsOwn(t *testing.T) {
+	e := newEnv(t)
+	iss := crlCA(t)
+	cs := &crlServer{ca: iss, issued: time.Now().Add(-time.Hour)}
+	srv := httptest.NewServer(cs)
+	defer srv.Close()
+	url := srv.URL + "/shared.crl"
+	verified := crlRefs(result(served("192.0.2.1", crlLeaf(t, iss, url), iss.cert)))[0]
+	expired := crlRefs(result(unverified("192.0.2.66", crlLeaf(t, iss, url), iss.cert)))[0]
+	tries := 0
+	down := func(context.Context, string) ([]byte, error) { tries++; return nil, errors.New("down") }
+	works := func(ctx context.Context, u string) ([]byte, error) { return crl.Fetch(ctx, srv.Client(), u) }
+	run := func(ref crlRef, fetch func(context.Context, string) ([]byte, error)) CRL {
+		t.Helper()
+		if err := e.svc.refreshCRL(e.ctx, ref, fetch, 0); err != nil {
+			t.Fatal(err)
+		}
+		c, err := e.svc.CRLByURL(e.ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for day := 1; day <= 2; day++ {
+		if c := run(expired, down); c.FailStreak != day || !c.Unverified {
+			t.Fatalf("unverified day %d: %+v", day, c)
+		}
+		e.clock.Add(CRLEvery)
+	}
+	for day := 1; day <= check.UnknownAfter; day++ {
+		tries = 0
+		run(verified, down)
+		run(verified, down)
+		if c := run(expired, works); tries != 1 || cs.fetches != 0 || c.FailStreak != day || c.Unverified {
+			t.Fatalf("verified day %d: tries=%d fetches=%d %+v", day, tries, cs.fetches, c)
+		}
+		e.clock.Add(CRLEvery)
 	}
 }
 
