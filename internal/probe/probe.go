@@ -34,10 +34,11 @@ const (
 	POP3     Protocol = "pop3"
 	FTP      Protocol = "ftp"
 	Postgres Protocol = "postgres"
+	MSSQL    Protocol = "mssql"
 )
 
 // Protocols lists every supported protocol in display order.
-var Protocols = []Protocol{TLS, SMTP, IMAP, POP3, FTP, Postgres, SSH}
+var Protocols = []Protocol{TLS, SMTP, IMAP, POP3, FTP, Postgres, MSSQL, SSH}
 
 // DefaultPort returns the conventional port for p, 0 when unknown.
 func DefaultPort(p Protocol) int {
@@ -54,6 +55,8 @@ func DefaultPort(p Protocol) int {
 		return 21
 	case Postgres:
 		return 5432
+	case MSSQL:
+		return 1433
 	case SSH:
 		return 22
 	}
@@ -431,7 +434,8 @@ func connect(ctx context.Context, req Request, ip net.IP) (conn net.Conn, done f
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := startTLS(conn, req.Protocol); err != nil {
+	conn, err = startTLS(conn, req.Protocol)
+	if err != nil {
 		done()
 		return nil, nil, err
 	}
@@ -470,7 +474,8 @@ func probeOnce(ctx context.Context, req Request, ip net.IP) (Address, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 
-	if err := startTLS(conn, req.Protocol); err != nil {
+	hs, err := startTLS(conn, req.Protocol)
+	if err != nil {
 		var nf *notOffered
 		if errors.As(err, &nf) {
 			return fail(ErrStartTLS, err)
@@ -478,7 +483,7 @@ func probeOnce(ctx context.Context, req Request, ip net.IP) (Address, error) {
 		return fail(ErrHandshake, err)
 	}
 
-	tc := tls.Client(conn, clientConfig(req.ServerName))
+	tc := tls.Client(hs, clientConfig(req.ServerName))
 	if err := tc.HandshakeContext(ctx); err != nil {
 		return fail(ErrHandshake, err)
 	}

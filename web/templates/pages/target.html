@@ -209,7 +209,7 @@
     <section class="card pad">
       <h2 class="h-sec">Configuration</h2>
       <dl class="kv w110">
-        <dt>Protocol</dt><dd>{{if eq (print $t.Protocol) "tls"}}tls, implicit{{else if $t.IsSSH}}ssh{{else}}{{$t.Protocol}}, STARTTLS{{end}}</dd>
+        <dt>Protocol</dt><dd>{{if eq (print $t.Protocol) "tls"}}tls, implicit{{else if $t.IsSSH}}ssh{{else if eq (print $t.Protocol) "mssql"}}mssql, SQL Server{{else}}{{$t.Protocol}}, STARTTLS{{end}}</dd>
         <dt>Probe from</dt><dd>{{if $t.NodeID}}node {{if $p.Can "settings.manage"}}<a href="/settings/nodes/{{$t.NodeID}}">{{$t.NodeName}}</a>{{else}}{{$t.NodeName}}{{end}}{{else}}this server{{end}}</dd>
         {{- if $t.IsSSH}}
         <dt>Disallowed</dt><dd>{{if $t.SSHDisallowed}}own list{{else}}Settings › Defaults{{end}} <span class="muted">· {{(sshListOf ($t.SSHDisallowedList $p.Settings.Defaults)).Summary}}</span></dd>

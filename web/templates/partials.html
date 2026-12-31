@@ -334,7 +334,7 @@
     <div class="field"><label class="label" for="notes">Notes</label><textarea id="notes" name="notes" class="input" rows="3" maxlength="4000" placeholder="Owner, ticket number, renewal procedure">{{$t.Notes}}</textarea>{{template "err" $e.notes}}</div>
 {{end}}
 
-{{define "proto-label"}}{{if eq (print .) "tls"}}tls, implicit{{else if eq (print .) "ssh"}}ssh, host keys{{else if eq (print .) "smtp"}}smtp STARTTLS{{else if eq (print .) "imap"}}imap STARTTLS{{else if eq (print .) "pop3"}}pop3 STLS{{else if eq (print .) "ftp"}}ftp AUTH TLS{{else}}{{.}} SSLRequest{{end}}{{end}}
+{{define "proto-label"}}{{if eq (print .) "tls"}}tls, implicit{{else if eq (print .) "ssh"}}ssh, host keys{{else if eq (print .) "smtp"}}smtp STARTTLS{{else if eq (print .) "imap"}}imap STARTTLS{{else if eq (print .) "pop3"}}pop3 STLS{{else if eq (print .) "ftp"}}ftp AUTH TLS{{else if eq (print .) "mssql"}}mssql, SQL Server{{else}}{{.}} SSLRequest{{end}}{{end}}
 
 {{define "remind-select"}}
 <select id="{{.ID}}" name="{{.Name}}" class="input">

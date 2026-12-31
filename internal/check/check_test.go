@@ -65,7 +65,7 @@ func TestACMEIssuer(t *testing.T) {
 }
 
 func TestPortHint(t *testing.T) {
-	if PortHint(probe.SMTP, 465) == "" || PortHint(probe.TLS, 587) == "" || PortHint(probe.IMAP, 993) == "" {
+	if PortHint(probe.SMTP, 465) == "" || PortHint(probe.TLS, 587) == "" || PortHint(probe.TLS, 1433) == "" || PortHint(probe.IMAP, 993) == "" {
 		t.Fatal("missing hint for a mismatched port")
 	}
 	if PortHint(probe.SMTP, 587) != "" || PortHint(probe.TLS, 465) != "" || PortHint(probe.TLS, 443) != "" || PortHint(probe.SMTP, 2525) != "" {
