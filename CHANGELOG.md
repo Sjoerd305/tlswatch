@@ -2,6 +2,10 @@
 
 Newest first, one line per change. Changes that are not released yet are in [`changelog.d/`](changelog.d/), one file each, until the release writes them here.
 
+## 0.4.0 - 2027-01-02
+
+- Microsoft SQL Server can be a target: the new protocol `mssql` (port 1433 by default) runs the TLS handshake inside SQL Server's own TDS protocol, so its certificate gets the same checks, configuration grade and alerts as any other. Choose it in the target form or as `protocol=mssql` in Add many; the import, `/api/v2` and `tlswatch check -protocol mssql` take it too. The probe never logs in and needs no SQL account. A target with protocol `tls` on port 1433 that fails now says to choose `mssql`. Nodes have to be updated before they can probe such a target. TDS 8.0 strict encryption (`Encrypt=Strict`), discovery and looking up the port of a named instance are not included.
+
 ## 0.3.1 - 2026-12-15
 
 - Fix: the CRL of a chain that does not verify, which is fetched only from a public address, is no longer fetched from a private address written in its NAT64 or 6to4 form, such as `64:ff9b::a00:1` for `10.0.0.1`. On a network with such a gateway, whoever runs a monitored endpoint could otherwise point the server at a host inside it. The operations guide now also says that a restore lets a node that was deleted, rejected or given a new credential after the backup connect with its old one again, and what to do about it.
