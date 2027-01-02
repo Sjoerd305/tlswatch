@@ -9,7 +9,7 @@ tlswatch watches the TLS certificates that are actually served on your hostnames
   <img alt="The tlswatch overview: targets by state, the certificates expiring next and the open findings" src="docs/img/overview-light.jpg">
 </picture>
 
-- Any port, implicit TLS or STARTTLS (SMTP, IMAP, POP3, FTP, PostgreSQL).
+- Any port, implicit TLS or STARTTLS (SMTP, IMAP, POP3, FTP, PostgreSQL, Microsoft SQL Server).
 - Every address behind a name is probed, so the one stale node behind a load balancer is caught.
 - SSH servers too, when you add them: host keys are pinned and a change is reported, and the algorithms a server offers are held against a list of disallowed ones. The probe stops before authentication.
 - System store, private CA bundles, or pinned self-signed certificates.

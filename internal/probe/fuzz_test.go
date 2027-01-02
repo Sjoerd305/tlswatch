@@ -85,13 +85,15 @@ func FuzzReadReply(f *testing.F) {
 // FuzzStartTLS plays a server that sends data and hangs up, for each
 // protocol with a STARTTLS dialogue.
 func FuzzStartTLS(f *testing.F) {
-	protocols := []Protocol{SMTP, IMAP, POP3, FTP, Postgres}
+	protocols := []Protocol{SMTP, IMAP, POP3, FTP, Postgres, MSSQL}
 	f.Add(byte(0), []byte("220 mx ESMTP\r\n250-mx\r\n250 STARTTLS\r\n220 go ahead\r\n"))
 	f.Add(byte(1), []byte("* OK [CAPABILITY IMAP4rev1 STARTTLS] ready\r\na1 OK begin TLS\r\n"))
 	f.Add(byte(2), []byte("+OK ready\r\n+OK\r\nSTLS\r\n.\r\n+OK begin\r\n"))
 	f.Add(byte(3), []byte("220 ftp\r\n234 AUTH TLS ok\r\n"))
 	f.Add(byte(4), []byte("S"))
 	f.Add(byte(4), []byte("E"))
+	f.Add(byte(5), append(tdsPkt(tdsReply, 1, preloginReply(encryptOn)), tdsPkt(tdsPrelogin, 1, []byte{0x15, 3, 3, 0, 2, 2, 40})...))
+	f.Add(byte(5), tdsPkt(tdsReply, 1, []byte{1, 0, 5}))
 	f.Fuzz(func(t *testing.T, which byte, data []byte) {
 		client, server := net.Pipe()
 		defer client.Close()
@@ -102,7 +104,9 @@ func FuzzStartTLS(f *testing.F) {
 		}()
 		_ = client.SetDeadline(time.Now().Add(2 * time.Second))
 		start := time.Now()
-		_ = startTLS(client, protocols[int(which)%len(protocols)])
+		if hs, err := startTLS(client, protocols[int(which)%len(protocols)]); err == nil {
+			_, _ = io.Copy(io.Discard, hs)
+		}
 		if time.Since(start) > time.Second {
 			t.Fatalf("STARTTLS hung on a closed connection for %v", time.Since(start))
 		}

@@ -16,7 +16,19 @@ type notOffered struct{ msg string }
 
 func (e *notOffered) Error() string { return e.msg }
 
-func startTLS(conn net.Conn, p Protocol) error {
+// startTLS runs the protocol's dialogue up to the point where the TLS
+// handshake starts, and returns the connection to run it over: conn itself,
+// except for SQL Server, whose handshake travels inside TDS packets.
+func startTLS(conn net.Conn, p Protocol) (net.Conn, error) {
+	if p == MSSQL {
+		return mssqlStartTLS(conn)
+	}
+	return conn, plainStartTLS(conn, p)
+}
+
+// plainStartTLS is startTLS for the protocols whose handshake follows on
+// the connection as it is.
+func plainStartTLS(conn net.Conn, p Protocol) error {
 	switch p {
 	case TLS, "":
 		return nil

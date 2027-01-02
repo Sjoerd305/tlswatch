@@ -56,7 +56,7 @@ type apiTarget struct {
 	Name           string       `json:"name"`
 	Host           string       `json:"host"`
 	Port           int          `json:"port"`
-	Protocol       string       `json:"protocol" doc:"tls, smtp, imap, pop3, ftp, postgres or ssh. An ssh target has host keys and algorithms in the ssh_ fields and none of the certificate fields."`
+	Protocol       string       `json:"protocol" doc:"tls, smtp, imap, pop3, ftp, postgres, mssql or ssh. An ssh target has host keys and algorithms in the ssh_ fields and none of the certificate fields."`
 	ServerName     string       `json:"server_name" doc:"The SNI name sent; empty for none."`
 	Trust          string       `json:"trust" doc:"system, bundle or self-signed."`
 	BundleID       *int64       `json:"bundle_id" doc:"The CA bundle, with trust bundle."`
@@ -187,7 +187,7 @@ type apiTargetInput struct {
 	Name           *string   `json:"name,omitempty" doc:"Defaults to the host."`
 	Host           *string   `json:"host,omitempty" doc:"A DNS name or IP address; required to add."`
 	Port           *int      `json:"port,omitempty" doc:"Defaults to the protocol's port."`
-	Protocol       *string   `json:"protocol,omitempty" doc:"tls (the default), smtp, imap, pop3, ftp, postgres or ssh. With ssh the certificate fields (server_name, trust, renewal, thresholds) are not used."`
+	Protocol       *string   `json:"protocol,omitempty" doc:"tls (the default), smtp, imap, pop3, ftp, postgres, mssql or ssh. With ssh the certificate fields (server_name, trust, renewal, thresholds) are not used."`
 	ServerName     *string   `json:"server_name,omitempty" doc:"Defaults to a DNS host; follows the host when it changes along."`
 	Trust          *string   `json:"trust,omitempty" doc:"system (the default), bundle or self-signed."`
 	PinnedFP       *string   `json:"pinned_fingerprint,omitempty" doc:"With trust self-signed: pin this certificate by hand, as its SHA-256 in hex or as PEM, so no check (and no node) sets the baseline; null learns it again on the next check."`

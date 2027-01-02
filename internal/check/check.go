@@ -1090,7 +1090,7 @@ func sameSet(a, b []string) bool { return superset(a, b) && superset(b, a) }
 var implicitPorts = map[int]string{465: "smtp", 993: "imap", 995: "pop3", 990: "ftp", 636: "ldap", 5061: "sip"}
 
 // starttlsPorts are well-known ports that start in plain text.
-var starttlsPorts = map[int]probe.Protocol{25: probe.SMTP, 587: probe.SMTP, 143: probe.IMAP, 110: probe.POP3, 21: probe.FTP, 5432: probe.Postgres}
+var starttlsPorts = map[int]probe.Protocol{25: probe.SMTP, 587: probe.SMTP, 143: probe.IMAP, 110: probe.POP3, 21: probe.FTP, 5432: probe.Postgres, 1433: probe.MSSQL}
 
 // PortHint explains a protocol that does not fit a well-known port, the
 // usual cause of a timeout or a failed handshake. It returns "" when the
