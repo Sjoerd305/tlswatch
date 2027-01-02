@@ -136,7 +136,7 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 func parseCheck(args []string, stderr io.Writer) (checkRun, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	protocol := fs.String("protocol", "tls", "tls, smtp, imap, pop3, ftp, postgres or ssh")
+	protocol := fs.String("protocol", "tls", "tls, smtp, imap, pop3, ftp, postgres, mssql or ssh")
 	servername := fs.String("servername", "", "server name for SNI and verification (default: the host when it is a DNS name)")
 	caFile := fs.String("ca-file", "", "PEM bundle to verify against instead of the system store")
 	insecure := fs.Bool("insecure", false, "do not verify the chain (self-signed endpoints)")

@@ -284,7 +284,7 @@ func TestSTARTTLSDialects(t *testing.T) {
 // A server that accepts the connection and never speaks is a timeout, not
 // a missing STARTTLS, and the probe gives up after its timeout.
 func TestSilentServerTimesOut(t *testing.T) {
-	for _, proto := range []Protocol{TLS, SMTP, IMAP, POP3, FTP, Postgres} {
+	for _, proto := range []Protocol{TLS, SMTP, IMAP, POP3, FTP, Postgres, MSSQL} {
 		port := serve(t, nil, func(c net.Conn, r *bufio.Reader) bool {
 			_, _ = io.Copy(io.Discard, r)
 			return false

@@ -1201,7 +1201,7 @@
             "type": "string"
           },
           "protocol": {
-            "description": "tls, smtp, imap, pop3, ftp, postgres or ssh. An ssh target has host keys and algorithms in the ssh_ fields and none of the certificate fields.",
+            "description": "tls, smtp, imap, pop3, ftp, postgres, mssql or ssh. An ssh target has host keys and algorithms in the ssh_ fields and none of the certificate fields.",
             "type": "string"
           },
           "remind_crit_s": {
@@ -1491,7 +1491,7 @@
             ]
           },
           "protocol": {
-            "description": "tls (the default), smtp, imap, pop3, ftp, postgres or ssh. With ssh the certificate fields (server_name, trust, renewal, thresholds) are not used.",
+            "description": "tls (the default), smtp, imap, pop3, ftp, postgres, mssql or ssh. With ssh the certificate fields (server_name, trust, renewal, thresholds) are not used.",
             "type": [
               "string",
               "null"
